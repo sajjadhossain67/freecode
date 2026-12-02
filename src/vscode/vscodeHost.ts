@@ -161,11 +161,12 @@ export class VSCodeWorkspaceHost implements WorkspaceHost {
     this.diffProvider.setContent(originalUri, proposal.originalContent);
     this.diffProvider.setContent(proposedUri, proposal.proposedContent);
 
+    const repoLabel = proposal.rootName ? `[${proposal.rootName}] ` : '';
     await vscode.commands.executeCommand(
       'vscode.diff',
       originalUri,
       proposedUri,
-      `Z Code Proposal: ${proposal.relativePath} (${proposal.id})`,
+      `Z Code Proposal: ${repoLabel}${proposal.relativePath} (${proposal.id})`,
       { preview: true }
     );
   }

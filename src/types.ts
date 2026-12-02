@@ -173,6 +173,7 @@ export interface TransportPolicy {
 
 export interface EditProposal {
   id: string;
+  rootName: string;
   rootPath: string;
   relativePath: string;
   absolutePath: string;
@@ -219,8 +220,9 @@ export interface CommandExecutionRecord {
 
 export interface ContextAttachment {
   id: string;
-  kind: 'file' | 'selection' | 'diagnostics' | 'git-diff';
+  kind: 'file' | 'prd' | 'selection' | 'diagnostics' | 'git-diff';
   label: string;
+  rootName?: string;
   relativePath?: string;
   rootPath?: string;
   startLine?: number;

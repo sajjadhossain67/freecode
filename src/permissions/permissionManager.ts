@@ -30,6 +30,7 @@ export type ApprovalHandler = (request: ApprovalRequest) => Promise<{
 }>;
 
 const READ_ONLY_TOOLS = new Set([
+  'read_architecture',
   'list_files',
   'search_text',
   'read_file',

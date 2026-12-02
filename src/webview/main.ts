@@ -89,6 +89,28 @@ function escapeHtml(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function renderColoredDiff(diffText: string): string {
+  if (!diffText) return '';
+  const lines = diffText.split(/\r?\n/);
+  const rendered = lines.map((line) => {
+    const safe = escapeHtml(line);
+    if (line.startsWith('+++') || line.startsWith('---')) {
+      return `<span class="zc-diff-line zc-diff-meta">${safe}</span>`;
+    }
+    if (line.startsWith('@@')) {
+      return `<span class="zc-diff-line zc-diff-hunk">${safe}</span>`;
+    }
+    if (line.startsWith('+')) {
+      return `<span class="zc-diff-line zc-diff-add">${safe}</span>`;
+    }
+    if (line.startsWith('-')) {
+      return `<span class="zc-diff-line zc-diff-del">${safe}</span>`;
+    }
+    return `<span class="zc-diff-line">${safe}</span>`;
+  });
+  return `<div class="zc-diff">${rendered.join('')}</div>`;
+}
+
 /**
  * Safe minimal Markdown renderer (HTML-escaped first, supports fenced code blocks with Copy button,
  * inline code, bold, lists, headings).
@@ -329,7 +351,11 @@ function renderSetupOrProfiles(isSetup: boolean): string {
             .map(
               (p) => `<div class="zc-row-between" style="padding:4px 0;border-top:1px solid var(--zc-border)">
                 <div style="min-width:0">
-                  <div><strong>${escapeHtml(p.name)}</strong> ${p.id === state?.activeProfileId ? '<span class="zc-pill">Active</span>' : ''}</div>
+                  <div><span class="zc-light ${
+                    p.id === state?.activeProfileId ? 'zc-light-ok' : 'zc-light-off'
+                  }" style="margin-right:5px" aria-hidden="true"></span><strong>${escapeHtml(p.name)}</strong> ${
+                    p.id === state?.activeProfileId ? '<span class="zc-pill zc-pill-local">Active</span>' : ''
+                  }</div>
                   <div class="zc-help">${escapeHtml(p.protocol)} · ${escapeHtml(p.modelId)} · ${escapeHtml(p.baseUrl)}</div>
                 </div>
                 <div class="zc-row">
@@ -345,8 +371,10 @@ function renderSetupOrProfiles(isSetup: boolean): string {
   return `
     <div class="zc-header">
       <div class="zc-row-between">
-        <span class="zc-title">${isSetup ? 'Welcome to Z Code — Provider Setup' : 'Z Code — Provider Profiles'}</span>
-        ${!isSetup ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-back-chat">Back to Chat</button>` : ''}
+        <span class="zc-brand"><span class="zc-logo">Z</span><span class="zc-title">${
+          isSetup ? 'Z Code — Provider Setup' : 'Z Code — Provider Profiles'
+        }</span></span>
+        ${!isSetup ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-back-chat">← Chat</button>` : ''}
       </div>
       <div class="zc-help">No account, relay, or token limit. Credentials stay in VS Code SecretStorage.</div>
     </div>
@@ -597,7 +625,7 @@ function renderChatView(): string {
         }
         ${
           state.pendingApproval.diffText
-            ? `<pre class="zc-diff">${escapeHtml(state.pendingApproval.diffText)}</pre>`
+            ? renderColoredDiff(state.pendingApproval.diffText)
             : ''
         }
         <div class="zc-row" style="margin-top:8px">
@@ -620,12 +648,12 @@ function renderChatView(): string {
           .map(
             (p) => `<div class="zc-card zc-banner-info">
               <div class="zc-row-between">
-                <strong>Pending Edit: ${escapeHtml(p.relativePath)}</strong>
+                <strong>${p.rootName && (state?.workspaceNames.length ?? 0) > 1 ? `<span class="zc-pill zc-pill-repo">${escapeHtml(p.rootName)}</span> ` : ''}${escapeHtml(p.relativePath)}</strong>
                 <span class="zc-pill">${escapeHtml(p.id)}</span>
               </div>
               <div class="zc-help">${escapeHtml(p.summary)}</div>
-              <pre class="zc-diff">${escapeHtml(p.diffText)}</pre>
-              <div class="zc-row" style="margin-top:6px">
+              ${renderColoredDiff(p.diffText)}
+              <div class="zc-row" style="margin-top:8px">
                 <button type="button" class="zc-btn zc-btn-sm" data-accept-prop="${escapeHtml(p.id)}">Accept Edit</button>
                 <button type="button" class="zc-btn zc-btn-danger zc-btn-sm" data-reject-prop="${escapeHtml(p.id)}">Reject</button>
                 <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-open-diff="${escapeHtml(p.id)}">Open Native Diff</button>
@@ -635,20 +663,48 @@ function renderChatView(): string {
           .join('')
       : '';
 
+  const repoChipsHtml =
+    state.workspaceNames.length > 0
+      ? `<div class="zc-row">
+          ${state.workspaceNames
+            .map((name) => `<span class="zc-pill zc-pill-repo">${escapeHtml(name)}</span>`)
+            .join('')}
+        </div>`
+      : '<div class="zc-help">No workspace folder open. Open one or more folders to enable repository tools.</div>';
+
   const messagesHtml =
     conv.messages.length === 0
-      ? `<div class="zc-empty">
-          <div><strong>Z Code Ready</strong></div>
-          <div class="zc-help" style="margin-top:4px">
-            ${
-              activeProfile
-                ? `Active: ${escapeHtml(activeProfile.modelId)} @ ${escapeHtml(
-                    state.activeDestinationHost ?? ''
-                  )} (${escapeHtml(activeProfile.protocol)})`
-                : 'Configure a provider to begin.'
-            }
+      ? `<div class="zc-welcome">
+          <div class="zc-welcome-head">
+            <span class="zc-logo">Z</span>
+            <div>
+              <div class="zc-welcome-title">Z Code Ready</div>
+              <div class="zc-help">
+                ${
+                  activeProfile
+                    ? `${escapeHtml(activeProfile.modelId)} · ${escapeHtml(
+                        state.activeDestinationHost ?? ''
+                      )} (${escapeHtml(activeProfile.protocol)})`
+                    : 'Configure a provider to begin.'
+                }
+              </div>
+            </div>
           </div>
-          <div class="zc-help" style="margin-top:4px">Choose Ask, Plan, or Agent mode and describe your coding task below.</div>
+          ${repoChipsHtml}
+          <div class="zc-starter-grid">
+            <button type="button" class="zc-starter-btn" data-starter-prompt="Read the architecture across all open repositories and summarize services, key modules, entry points, and cross-repo contracts.">
+              <span class="zc-starter-title">Map Repository Architecture</span>
+              <span class="zc-starter-sub">Inspect stack, modules, and cross-repo structure</span>
+            </button>
+            <button type="button" class="zc-starter-btn" data-starter-attach="prd">
+              <span class="zc-starter-title">Attach PRD / Spec File</span>
+              <span class="zc-starter-sub">Load a PRD and plan or implement changes across repos</span>
+            </button>
+            <button type="button" class="zc-starter-btn" data-starter-prompt="Inspect Git status and diffs across all open repositories and summarize current uncommitted changes.">
+              <span class="zc-starter-title">Review Git Changes</span>
+              <span class="zc-starter-sub">Check branches, status, and diffs per repository</span>
+            </button>
+          </div>
         </div>`
       : conv.messages
           .filter((m) => m.role !== 'system')
@@ -659,6 +715,12 @@ function renderChatView(): string {
                 : m.role === 'assistant'
                 ? 'zc-msg zc-msg-assistant'
                 : 'zc-msg zc-msg-tool';
+            const avatar =
+              m.role === 'user'
+                ? '<span class="zc-avatar zc-avatar-user">U</span>'
+                : m.role === 'assistant'
+                ? '<span class="zc-avatar zc-avatar-asst">Z</span>'
+                : '<span class="zc-avatar zc-avatar-tool">⚙</span>';
             const roleLabel =
               m.role === 'user'
                 ? 'You'
@@ -672,7 +734,7 @@ function renderChatView(): string {
               : '';
             const body =
               m.role === 'tool'
-                ? `<details><summary style="cursor:pointer">Output (${m.content.length} chars)</summary><pre class="zc-diff">${escapeHtml(
+                ? `<details><summary style="cursor:pointer">Output (${m.content.length} chars)</summary><pre class="zc-diff zc-diff-plain">${escapeHtml(
                     m.content
                   )}</pre></details>`
                 : `<div class="zc-msg-body">${renderMarkdown(m.content)}</div>`;
@@ -683,7 +745,7 @@ function renderChatView(): string {
               : '';
             return `<article class="${cls}">
               <div class="zc-msg-header">
-                <span>${escapeHtml(roleLabel)}</span>
+                <span style="display:inline-flex;align-items:center">${avatar}${escapeHtml(roleLabel)}</span>
                 <span>${usageBadge}</span>
               </div>
               ${body}
@@ -714,15 +776,23 @@ function renderChatView(): string {
             ${conv.activities
               .slice(-15)
               .map(
-                (a) => `<div class="zc-activity">
+                (a) => {
+                  const dotCls =
+                    a.status === 'completed'
+                      ? 'zc-light-ok'
+                      : a.status === 'running' || a.status === 'pending'
+                      ? 'zc-light-testing'
+                      : 'zc-light-err';
+                  return `<div class="zc-activity">
                   <div class="zc-row-between">
-                    <strong>${escapeHtml(a.toolName)}</strong>
+                    <span class="zc-signal"><span class="zc-light ${dotCls}" aria-hidden="true"></span><strong>${escapeHtml(a.toolName)}</strong></span>
                     <span class="zc-pill">${escapeHtml(a.approvalState)} · ${escapeHtml(a.status)}</span>
                   </div>
-                  <div>${escapeHtml(a.summary)}</div>
+                  <div style="margin-top:3px">${escapeHtml(a.summary)}</div>
                   ${a.affectedPaths.length ? `<div class="zc-help">Paths: ${escapeHtml(a.affectedPaths.join(', '))}</div>` : ''}
-                  ${a.outputPreview ? `<pre class="zc-diff">${escapeHtml(a.outputPreview)}</pre>` : ''}
-                </div>`
+                  ${a.outputPreview ? `<pre class="zc-diff zc-diff-plain">${escapeHtml(a.outputPreview)}</pre>` : ''}
+                </div>`;
+                }
               )
               .join('')}
           </div>
@@ -741,52 +811,66 @@ function renderChatView(): string {
       </div>`
     : '';
 
+  const repoCountBadge =
+    state.workspaceNames.length > 0
+      ? `<span class="zc-pill zc-pill-repo" title="${escapeHtml(state.workspaceNames.join(', '))}">${
+          state.workspaceNames.length === 1
+            ? escapeHtml(state.workspaceNames[0])
+            : `${state.workspaceNames.length} repos`
+        }</span>`
+      : '';
+
   return `
     <header class="zc-header">
       <div class="zc-row-between">
-        <div class="zc-row">
-          <select id="zc-profile-select" class="zc-select zc-select-compact" aria-label="Active provider profile">
-            ${state.profiles
-              .map(
-                (p) =>
-                  `<option value="${escapeHtml(p.id)}" ${p.id === state?.activeProfileId ? 'selected' : ''}>${escapeHtml(
-                    p.name
-                  )}</option>`
-              )
-              .join('')}
-          </select>
-          <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-open-profiles" title="Configure providers">Providers</button>
+        <div class="zc-brand">
+          <span class="zc-logo">Z</span>
+          <span class="zc-title">Z Code</span>
+          ${repoCountBadge}
         </div>
-        <div class="zc-row">
-          <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-toggle-history" title="Conversation history">History</button>
-          <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-toggle-context" title="Context inspector">Context</button>
+        <div class="zc-row" style="gap:3px">
+          <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-toggle-history" title="Conversation history">History</button>
+          <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-toggle-context" title="Context inspector">Context</button>
+          <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-open-profiles" title="Configure providers">Providers</button>
           <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-new-chat" title="New conversation">+ New</button>
         </div>
       </div>
 
+      <div class="zc-model-strip">
+        <select id="zc-profile-select" class="zc-select zc-select-compact" aria-label="Active provider profile">
+          ${state.profiles
+            .map(
+              (p) =>
+                `<option value="${escapeHtml(p.id)}" ${p.id === state?.activeProfileId ? 'selected' : ''}>${escapeHtml(
+                  p.name
+                )}</option>`
+            )
+            .join('')}
+        </select>
+        ${
+          activeProfile
+            ? `<input id="zc-inline-model" list="zc-active-models" class="zc-input zc-model-input" value="${escapeHtml(
+                activeProfile.modelId
+              )}" aria-label="Model ID" title="Pick a discovered model or type any custom/uncensored Model ID and press Enter" />
+              <datalist id="zc-active-models">
+                ${(state.discoveredModels ?? [])
+                  .map((m) => `<option value="${escapeHtml(m.id)}"></option>`)
+                  .join('')}
+              </datalist>
+              <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-refresh-models" title="Discover installed/available models from active provider">↻</button>`
+            : ''
+        }
+      </div>
+
       <div class="zc-row-between">
-        <div class="zc-row" style="flex:1;min-width:0">
-          ${
-            activeProfile
-              ? `<input id="zc-inline-model" list="zc-active-models" class="zc-input" style="padding:2px 6px;font-size:11px;max-width:170px" value="${escapeHtml(
-                  activeProfile.modelId
-                )}" aria-label="Model ID" title="Pick a discovered model or type any custom/uncensored Model ID and press Enter" />
-                <datalist id="zc-active-models">
-                  ${(state.discoveredModels ?? [])
-                    .map((m) => `<option value="${escapeHtml(m.id)}"></option>`)
-                    .join('')}
-                </datalist>
-                <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-refresh-models" title="Discover installed/available models from active provider">↻</button>`
-              : ''
-          }
-          <span class="zc-pill" title="Active destination host">→ ${escapeHtml(
-            state.activeDestinationHost ?? 'none'
-          )}</span>
-        </div>
+        <span class="zc-pill" title="Active destination host">→ ${escapeHtml(
+          state.activeDestinationHost ?? 'none'
+        )}</span>
         <button type="button" id="zc-local-only-btn" class="zc-pill ${
           state.localOnly ? 'zc-pill-local' : ''
         }" aria-pressed="${state.localOnly}" title="Toggle enforced local-only transport mode">
-          ${state.localOnly ? 'Local-Only: ON' : 'Local-Only: OFF'}
+          <span class="zc-light ${state.localOnly ? 'zc-light-ok' : 'zc-light-off'}" aria-hidden="true"></span>
+          ${state.localOnly ? 'Local-Only' : 'Remote OK'}
         </button>
       </div>
 
@@ -829,7 +913,9 @@ function renderChatView(): string {
           ? `<div class="zc-attachments">
               ${conv.attachments
                 .map(
-                  (a) => `<span class="zc-chip">${escapeHtml(a.label)} (~${a.estimatedTokens}t) <button type="button" aria-label="Remove ${escapeHtml(
+                  (a) => `<span class="zc-chip ${a.kind === 'prd' ? 'zc-chip-prd' : ''}">${escapeHtml(
+                    a.label
+                  )} (~${a.estimatedTokens}t) <button type="button" aria-label="Remove ${escapeHtml(
                     a.label
                   )}" data-remove-att="${escapeHtml(a.id)}">×</button></span>`
                 )
@@ -837,30 +923,26 @@ function renderChatView(): string {
             </div>`
           : ''
       }
-      <div class="zc-row">
-        <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-attach="file">+ File</button>
-        <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-attach="selection">+ Selection</button>
-        <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-attach="diagnostics">+ Diagnostics</button>
-        <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-attach="git-diff">+ Git Diff</button>
-      </div>
-      <textarea id="zc-prompt" class="zc-textarea" rows="3" placeholder="Ask Z Code, request a plan, or delegate a coding task… (Enter to send, Shift+Enter for newline)" ${
-        state.isStreaming ? 'disabled' : ''
-      }>${escapeHtml(conv.draft ?? '')}</textarea>
-      <div class="zc-row-between">
-        <span class="zc-help">${
-          conv.mode === 'ask'
-            ? 'Ask: read-only'
-            : conv.mode === 'plan'
-            ? 'Plan: read-only + editable plan'
-            : 'Agent: edits & commands gated by approval'
-        }</span>
-        <div class="zc-row">
-          ${
-            !state.isStreaming && conv.messages.some((m) => m.role === 'user')
-              ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-regen-btn">Regenerate</button>`
-              : ''
-          }
-          <button type="button" class="zc-btn" id="zc-send-btn" ${state.isStreaming ? 'disabled' : ''}>Send</button>
+      <div class="zc-composer-box">
+        <textarea id="zc-prompt" rows="3" placeholder="Ask about architecture, attach a PRD, or delegate multi-repo edits… (Enter to send)" ${
+          state.isStreaming ? 'disabled' : ''
+        }>${escapeHtml(conv.draft ?? '')}</textarea>
+        <div class="zc-row-between">
+          <div class="zc-row" style="gap:4px">
+            <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-attach="prd" title="Attach PRD or Specification file">+ PRD</button>
+            <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="file" title="Attach file(s)">+ File</button>
+            <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="selection" title="Attach editor selection">+ Sel</button>
+            <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="diagnostics" title="Attach VS Code diagnostics">+ Diags</button>
+            <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="git-diff" title="Attach Git status & diffs">+ Git</button>
+          </div>
+          <div class="zc-row" style="gap:5px">
+            ${
+              !state.isStreaming && conv.messages.some((m) => m.role === 'user')
+                ? `<button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-regen-btn" title="Regenerate last response">↻</button>`
+                : ''
+            }
+            <button type="button" class="zc-btn zc-btn-sm" id="zc-send-btn" ${state.isStreaming ? 'disabled' : ''}>Send</button>
+          </div>
         </div>
       </div>
     </footer>
@@ -1167,8 +1249,27 @@ function bindEvents(): void {
     btn.onclick = () =>
       post({
         type: 'attachContext',
-        kind: btn.dataset.attach as 'file' | 'selection' | 'diagnostics' | 'git-diff',
+        kind: btn.dataset.attach as 'file' | 'prd' | 'selection' | 'diagnostics' | 'git-diff',
       });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-starter-prompt]').forEach((btn) => {
+    btn.onclick = () => {
+      const promptText = btn.dataset.starterPrompt;
+      if (promptText) {
+        streamingTextById = {};
+        post({ type: 'sendMessage', text: promptText });
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-starter-attach]').forEach((btn) => {
+    btn.onclick = () => {
+      const kind = btn.dataset.starterAttach as 'prd' | 'file';
+      if (kind) {
+        post({ type: 'attachContext', kind });
+      }
+    };
   });
 
   document.querySelectorAll<HTMLButtonElement>('[data-remove-att]').forEach((btn) => {

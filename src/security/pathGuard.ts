@@ -95,7 +95,7 @@ export function resolveScopedPath(
     }
     selectedRoot = found;
   } else if (roots.length > 1) {
-    // Support "rootName/path" or "rootName:path" prefix for multi-root workspaces
+    // Support "rootName:path" OR "rootName/path" prefix for multi-root workspaces
     const colonIdx = cleanedInput.indexOf(':');
     if (colonIdx > 1) {
       const maybeRoot = cleanedInput.slice(0, colonIdx);
@@ -103,6 +103,22 @@ export function resolveScopedPath(
       if (found) {
         selectedRoot = found;
         cleanedInput = cleanedInput.slice(colonIdx + 1).replace(/^[/\\]+/, '');
+      }
+    } else if (!path.isAbsolute(cleanedInput)) {
+      const slashMatch = cleanedInput.match(/^([^/\\]+)[/\\](.*)$/);
+      if (slashMatch) {
+        const found = roots.find((r) => r.name === slashMatch[1]);
+        // Only treat leading segment as root name if it doesn't collide with a folder inside roots[0]
+        if (found && !fs.existsSync(path.join(roots[0].fsPath, slashMatch[1]))) {
+          selectedRoot = found;
+          cleanedInput = slashMatch[2];
+        }
+      } else {
+        const exactRoot = roots.find((r) => r.name === cleanedInput);
+        if (exactRoot && !fs.existsSync(path.join(roots[0].fsPath, cleanedInput))) {
+          selectedRoot = exactRoot;
+          cleanedInput = '.';
+        }
       }
     }
   }

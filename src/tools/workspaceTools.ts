@@ -150,6 +150,17 @@ const DEFAULT_IGNORES = new Set([
 export function getToolDefinitions(mode: AgentMode, workspaceTrusted: boolean): ToolDefinition[] {
   const readTools: ToolDefinition[] = [
     {
+      name: 'read_architecture',
+      description: 'Read a structured architectural map of one or all open repositories (stack, scripts, PRD/spec docs, and directory tree).',
+      parameters: {
+        type: 'object',
+        properties: {
+          root: { type: 'string', description: 'Optional workspace root name; omit to inspect all open repositories.' },
+          maxDepth: { type: 'number', description: 'Directory depth per repo (default 2, max 4).' },
+        },
+      },
+    },
+    {
       name: 'list_files',
       description: 'List files breadth-first in a workspace directory (ideal for reading project architecture; respects ignores, maxDepth, and maxResults).',
       parameters: {
@@ -395,6 +406,8 @@ export class ToolDispatcher {
 
     try {
       switch (call.name) {
+        case 'read_architecture':
+          return await this.handleReadArchitecture(call, decision.requiresApproval, callbacks);
         case 'list_files':
           return await this.handleListFiles(call, decision.requiresApproval, callbacks);
         case 'search_text':
@@ -569,6 +582,44 @@ export class ToolDispatcher {
     return ignored;
   }
 
+  private async handleReadArchitecture(
+    call: ToolCall,
+    requiresApproval: boolean,
+    callbacks: ToolDispatchCallbacks
+  ): Promise<ToolResult> {
+    const allRoots = this.host.getWorkspaceRoots();
+    if (allRoots.length === 0) {
+      return { toolCallId: call.id, toolName: call.name, ok: false, content: 'No workspace folder is open.', error: 'No workspace' };
+    }
+    const rootName = typeof call.arguments.root === 'string' ? call.arguments.root : undefined;
+    const targets = rootName
+      ? allRoots.filter((r) => r.name === rootName)
+      : allRoots;
+    if (targets.length === 0) {
+      return { toolCallId: call.id, toolName: call.name, ok: false, content: `Unknown workspace root "${rootName}".`, error: 'Unknown root' };
+    }
+
+    const approval = await this.requestApproval(requiresApproval, callbacks, {
+      toolName: call.name,
+      category: 'read',
+      summary: `Read architecture for ${targets.map((r) => r.name).join(', ')}`,
+      affectedPaths: targets.map((r) => r.name),
+    });
+    if (!approval.approved) {
+      return { toolCallId: call.id, toolName: call.name, ok: false, content: approval.reason ?? 'User rejected read_architecture.', error: approval.reason };
+    }
+
+    const maxDepth = Math.min(Math.max(Number(call.arguments.maxDepth) || 2, 1), 4);
+    const summary = await summarizeWorkspaceArchitecture(targets, 120, maxDepth);
+    return {
+      toolCallId: call.id,
+      toolName: call.name,
+      ok: true,
+      content: summary,
+      metadata: { roots: targets.map((r) => r.name), maxDepth },
+    };
+  }
+
   private async handleListFiles(
     call: ToolCall,
     requiresApproval: boolean,
@@ -580,12 +631,51 @@ export class ToolDispatcher {
     const maxDepthRaw = call.arguments.maxDepth !== undefined ? Number(call.arguments.maxDepth) : undefined;
     const maxDepth = maxDepthRaw && Number.isFinite(maxDepthRaw) && maxDepthRaw > 0 ? Math.floor(maxDepthRaw) : Infinity;
 
-    const resolved = resolveScopedPath(this.host.getWorkspaceRoots(), rel, rootName);
+    const allRoots = this.host.getWorkspaceRoots();
+    const isMultiRootAll = allRoots.length > 1 && !rootName && (rel === '.' || rel === '' || rel === './');
+
+    if (isMultiRootAll) {
+      const approval = await this.requestApproval(requiresApproval, callbacks, {
+        toolName: call.name,
+        category: 'read',
+        summary: `List files across ${allRoots.length} repositories`,
+        affectedPaths: allRoots.map((r) => r.name),
+      });
+      if (!approval.approved) {
+        return { toolCallId: call.id, toolName: call.name, ok: false, content: approval.reason ?? 'User rejected list_files.', error: approval.reason };
+      }
+
+      const perRootLimit = Math.max(20, Math.floor(maxResults / allRoots.length));
+      const blocks: string[] = [];
+      let totalCount = 0;
+      let anyTruncated = false;
+
+      for (const root of allRoots) {
+        const res = await this.bfsListDirectory(root, root.fsPath, perRootLimit, maxDepth);
+        totalCount += res.entries.length;
+        if (res.truncated) anyTruncated = true;
+        blocks.push(
+          `=== Root: ${root.name} (${res.entries.length} items${res.truncated ? ', truncated' : ''}) ===\n${
+            res.entries.map((e) => `${root.name}:${e}`).join('\n') || '(empty)'
+          }`
+        );
+      }
+
+      return {
+        toolCallId: call.id,
+        toolName: call.name,
+        ok: true,
+        content: blocks.join('\n\n'),
+        metadata: { count: totalCount, truncated: anyTruncated, roots: allRoots.map((r) => r.name) },
+      };
+    }
+
+    const resolved = resolveScopedPath(allRoots, rel, rootName);
     const approval = await this.requestApproval(requiresApproval, callbacks, {
       toolName: call.name,
       category: 'read',
-      summary: `List files in ${resolved.relativePath}`,
-      affectedPaths: [resolved.relativePath],
+      summary: `List files in ${resolved.root.name}:${resolved.relativePath}`,
+      affectedPaths: [allRoots.length > 1 ? `${resolved.root.name}:${resolved.relativePath}` : resolved.relativePath],
     });
     if (!approval.approved) {
       return { toolCallId: call.id, toolName: call.name, ok: false, content: approval.reason ?? 'User rejected list_files.', error: approval.reason };
@@ -602,12 +692,28 @@ export class ToolDispatcher {
       };
     }
 
-    const ignored = this.loadGitIgnoreNames(resolved.root.fsPath);
+    const { entries, truncated } = await this.bfsListDirectory(resolved.root, resolved.absolutePath, maxResults, maxDepth);
+    const header = `Root: ${resolved.root.name} (${entries.length} items, BFS${maxDepth < Infinity ? `, maxDepth=${maxDepth}` : ''}${truncated ? ', truncated' : ''})`;
+    return {
+      toolCallId: call.id,
+      toolName: call.name,
+      ok: true,
+      content: `${header}\n${entries.join('\n')}`,
+      metadata: { count: entries.length, truncated, root: resolved.root.name },
+    };
+  }
+
+  private async bfsListDirectory(
+    root: WorkspaceRoot,
+    startDir: string,
+    maxResults: number,
+    maxDepth: number
+  ): Promise<{ entries: string[]; truncated: boolean }> {
+    const ignored = this.loadGitIgnoreNames(root.fsPath);
     const entries: string[] = [];
     let truncated = false;
 
-    // Breadth-first traversal ensures top-level project architecture is always shown first
-    const queue: Array<{ dir: string; depth: number }> = [{ dir: resolved.absolutePath, depth: 1 }];
+    const queue: Array<{ dir: string; depth: number }> = [{ dir: startDir, depth: 1 }];
     while (queue.length > 0 && entries.length < maxResults) {
       const current = queue.shift()!;
       const dirEntries = await fs.promises.readdir(current.dir, { withFileTypes: true });
@@ -623,13 +729,12 @@ export class ToolDispatcher {
         }
         if (ignored.has(dirent.name)) continue;
         const full = path.join(current.dir, dirent.name);
-        // Verify symlink doesn't escape workspace root
         try {
-          resolveScopedPath([resolved.root], full, resolved.root.name);
+          resolveScopedPath([root], full, root.name);
         } catch {
           continue;
         }
-        const relOut = path.relative(resolved.root.fsPath, full).replace(/\\/g, '/');
+        const relOut = path.relative(root.fsPath, full).replace(/\\/g, '/');
         if (dirent.isDirectory()) {
           entries.push(`${relOut}/`);
           if (current.depth < maxDepth) {
@@ -644,15 +749,7 @@ export class ToolDispatcher {
     if (queue.length > 0 && entries.length >= maxResults) {
       truncated = true;
     }
-
-    const header = `Root: ${resolved.root.name} (${entries.length} items, BFS${maxDepth < Infinity ? `, maxDepth=${maxDepth}` : ''}${truncated ? ', truncated' : ''})`;
-    return {
-      toolCallId: call.id,
-      toolName: call.name,
-      ok: true,
-      content: `${header}\n${entries.join('\n')}`,
-      metadata: { count: entries.length, truncated, root: resolved.root.name },
-    };
+    return { entries, truncated };
   }
 
   private async handleSearchText(
@@ -669,12 +766,20 @@ export class ToolDispatcher {
     const isRegex = Boolean(call.arguments.regex);
     const maxResults = Math.min(Math.max(Number(call.arguments.maxResults) || 50, 1), 200);
 
-    const resolved = resolveScopedPath(this.host.getWorkspaceRoots(), rel, rootName);
+    const allRoots = this.host.getWorkspaceRoots();
+    const searchAllRoots = allRoots.length > 1 && !rootName && (rel === '.' || rel === '' || rel === './');
+    const targets: Array<{ root: WorkspaceRoot; startAbs: string; label: string }> = searchAllRoots
+      ? allRoots.map((r) => ({ root: r, startAbs: r.fsPath, label: r.name }))
+      : (() => {
+          const resolved = resolveScopedPath(allRoots, rel, rootName);
+          return [{ root: resolved.root, startAbs: resolved.absolutePath, label: resolved.relativePath }];
+        })();
+
     const approval = await this.requestApproval(requiresApproval, callbacks, {
       toolName: call.name,
       category: 'read',
-      summary: `Search "${query}" in ${resolved.relativePath}`,
-      affectedPaths: [resolved.relativePath],
+      summary: `Search "${query}" in ${searchAllRoots ? `all ${allRoots.length} repositories` : targets[0].label}`,
+      affectedPaths: targets.map((t) => t.label),
     });
     if (!approval.approved) {
       return { toolCallId: call.id, toolName: call.name, ok: false, content: approval.reason ?? 'User rejected search_text.', error: approval.reason };
@@ -693,70 +798,81 @@ export class ToolDispatcher {
       };
     }
 
-    const ignored = this.loadGitIgnoreNames(resolved.root.fsPath);
     const matches: string[] = [];
     let truncated = false;
+    const prefixRoot = allRoots.length > 1;
 
-    const searchFile = async (absFile: string) => {
+    for (const target of targets) {
       if (matches.length >= maxResults) {
         truncated = true;
-        return;
+        break;
       }
-      const stat = await fs.promises.stat(absFile);
-      if (stat.size > 1024 * 1024) return; // skip >1MB files in text search
-      const buf = await fs.promises.readFile(absFile);
-      if (isProbablyBinary(buf)) return;
-      const open = await this.host.readOpenDocument(absFile);
-      const text = open ? open.content : buf.toString('utf8');
-      const lines = text.split(/\r?\n/);
-      const relFile = path.relative(resolved.root.fsPath, absFile).replace(/\\/g, '/');
-      for (let i = 0; i < lines.length; i++) {
-        if (regex.test(lines[i])) {
-          const preview = lines[i].length > 200 ? lines[i].slice(0, 200) + '…' : lines[i];
-          matches.push(`${relFile}:${i + 1}: ${preview}`);
-          if (matches.length >= maxResults) {
-            truncated = true;
-            return;
-          }
-        }
-      }
-    };
+      const ignored = this.loadGitIgnoreNames(target.root.fsPath);
 
-    const walk = async (target: string): Promise<void> => {
-      if (matches.length >= maxResults) {
-        truncated = true;
-        return;
-      }
-      const stat = await fs.promises.stat(target);
-      if (stat.isFile()) {
-        await searchFile(target);
-        return;
-      }
-      const dirents = await fs.promises.readdir(target, { withFileTypes: true });
-      for (const d of dirents) {
+      const searchFile = async (absFile: string) => {
         if (matches.length >= maxResults) {
           truncated = true;
           return;
         }
-        if (ignored.has(d.name)) continue;
-        const child = path.join(target, d.name);
-        try {
-          resolveScopedPath([resolved.root], child, resolved.root.name);
-        } catch {
-          continue;
+        const stat = await fs.promises.stat(absFile);
+        if (stat.size > 1024 * 1024) return;
+        const buf = await fs.promises.readFile(absFile);
+        if (isProbablyBinary(buf)) return;
+        const open = await this.host.readOpenDocument(absFile);
+        const text = open ? open.content : buf.toString('utf8');
+        const lines = text.split(/\r?\n/);
+        const relFile = path.relative(target.root.fsPath, absFile).replace(/\\/g, '/');
+        const displayPath = prefixRoot ? `${target.root.name}:${relFile}` : relFile;
+        for (let i = 0; i < lines.length; i++) {
+          if (regex.test(lines[i])) {
+            const preview = lines[i].length > 200 ? lines[i].slice(0, 200) + '…' : lines[i];
+            matches.push(`${displayPath}:${i + 1}: ${preview}`);
+            if (matches.length >= maxResults) {
+              truncated = true;
+              return;
+            }
+          }
         }
-        if (d.isDirectory()) {
-          await walk(child);
-        } else if (d.isFile()) {
-          await searchFile(child);
-        }
-      }
-    };
+      };
 
-    await walk(resolved.absolutePath);
+      const walk = async (curPath: string): Promise<void> => {
+        if (matches.length >= maxResults) {
+          truncated = true;
+          return;
+        }
+        const stat = await fs.promises.stat(curPath);
+        if (stat.isFile()) {
+          await searchFile(curPath);
+          return;
+        }
+        const dirents = await fs.promises.readdir(curPath, { withFileTypes: true });
+        for (const d of dirents) {
+          if (matches.length >= maxResults) {
+            truncated = true;
+            return;
+          }
+          if (ignored.has(d.name)) continue;
+          const child = path.join(curPath, d.name);
+          try {
+            resolveScopedPath([target.root], child, target.root.name);
+          } catch {
+            continue;
+          }
+          if (d.isDirectory()) {
+            await walk(child);
+          } else if (d.isFile()) {
+            await searchFile(child);
+          }
+        }
+      };
+
+      await walk(target.startAbs);
+    }
+
+    const scopeLabel = searchAllRoots ? `all ${allRoots.length} repositories` : targets[0].label;
     const content =
       matches.length === 0
-        ? `No matches found for "${query}" in ${resolved.relativePath}.`
+        ? `No matches found for "${query}" in ${scopeLabel}.`
         : `Matches (${matches.length}${truncated ? ', truncated' : ''}):\n${matches.join('\n')}`;
 
     return {
@@ -951,65 +1067,96 @@ export class ToolDispatcher {
   ): Promise<ToolResult> {
     const rootName = typeof call.arguments.root === 'string' ? call.arguments.root : undefined;
     const relPath = typeof call.arguments.path === 'string' ? call.arguments.path : undefined;
-    const resolved = resolveScopedPath(this.host.getWorkspaceRoots(), relPath ?? '.', rootName);
+    const allRoots = this.host.getWorkspaceRoots();
+    const inspectAllRoots = allRoots.length > 1 && !rootName && !relPath;
+
+    const targets: Array<{ root: WorkspaceRoot; rel?: string }> = inspectAllRoots
+      ? allRoots.map((r) => ({ root: r }))
+      : (() => {
+          const resolved = resolveScopedPath(allRoots, relPath ?? '.', rootName);
+          return [{ root: resolved.root, rel: relPath ? resolved.relativePath : undefined }];
+        })();
 
     const approval = await this.requestApproval(requiresApproval, callbacks, {
       toolName: call.name,
       category: 'read',
-      summary: `Inspect Git changes in ${resolved.root.name}`,
-      affectedPaths: relPath ? [resolved.relativePath] : ['.'],
+      summary: `Inspect Git changes in ${targets.map((t) => t.root.name).join(', ')}`,
+      affectedPaths: targets.map((t) => (t.rel ? `${t.root.name}:${t.rel}` : t.root.name)),
     });
     if (!approval.approved) {
       return { toolCallId: call.id, toolName: call.name, ok: false, content: approval.reason ?? 'User rejected inspect_git_changes.', error: approval.reason };
     }
 
-    await this.captureGitBaseline(resolved.root.fsPath);
-    const baseline = this.preExistingDirtyByRoot.get(resolved.root.fsPath) ?? new Set<string>();
-    const agentEditedRel = new Set(
-      this.undoManager
-        .getModifiedPaths()
-        .map((abs) => path.relative(resolved.root.fsPath, abs).replace(/\\/g, '/'))
-    );
+    const sections: string[] = [];
+    let totalPreExisting = 0;
+    let totalAgentModified = 0;
+    let anySucceeded = false;
 
-    let statusOut: string;
-    let diffOut: string;
-    try {
-      statusOut = await this.execGit(resolved.root.fsPath, ['status', '--porcelain']);
-      const diffArgs = ['diff'];
-      if (relPath && resolved.relativePath !== '.') {
-        diffArgs.push('--', resolved.relativePath);
+    for (const target of targets) {
+      await this.captureGitBaseline(target.root.fsPath);
+      const baseline = this.preExistingDirtyByRoot.get(target.root.fsPath) ?? new Set<string>();
+      const agentEditedRel = new Set(
+        this.undoManager
+          .getModifiedPaths()
+          .map((abs) => path.relative(target.root.fsPath, abs).replace(/\\/g, '/'))
+      );
+      totalPreExisting += baseline.size;
+      totalAgentModified += agentEditedRel.size;
+
+      try {
+        let branch = '';
+        try {
+          branch = (await this.execGit(target.root.fsPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+        } catch {
+          branch = '';
+        }
+        const statusOut = await this.execGit(target.root.fsPath, ['status', '--porcelain']);
+        const diffArgs = ['diff'];
+        if (target.rel && target.rel !== '.') {
+          diffArgs.push('--', target.rel);
+        }
+        const diffOut = await this.execGit(target.root.fsPath, diffArgs);
+        anySucceeded = true;
+
+        const statusLines = statusOut
+          .split(/\r?\n/)
+          .filter((l) => l.trim().length > 0)
+          .map((line) => {
+            const file = line.slice(3).trim().replace(/\\/g, '/');
+            const wasPreExisting = baseline.has(file);
+            const touchedByAgent = agentEditedRel.has(file);
+            const tag =
+              touchedByAgent && wasPreExisting
+                ? '[pre-existing + z-code]'
+                : touchedByAgent
+                ? '[z-code]'
+                : '[pre-existing user change]';
+            return `${line}  ${tag}`;
+          });
+
+        sections.push(
+          `Git Status (${target.root.name}${branch ? ` @ ${branch}` : ''}):\n${
+            statusLines.length > 0 ? statusLines.join('\n') : '(clean working tree)'
+          }\n\nGit Diff (${target.root.name}):\n${diffOut.trim() || '(no unstaged diff)'}`
+        );
+      } catch (err) {
+        sections.push(
+          `Git inspection unavailable in "${target.root.name}": ${err instanceof Error ? err.message : String(err)}`
+        );
       }
-      diffOut = await this.execGit(resolved.root.fsPath, diffArgs);
-    } catch (err) {
+    }
+
+    if (!anySucceeded) {
       return {
         toolCallId: call.id,
         toolName: call.name,
         ok: false,
-        content: `Git inspection unavailable in "${resolved.root.name}": ${err instanceof Error ? err.message : String(err)}`,
+        content: sections.join('\n\n'),
         error: 'Git unavailable',
       };
     }
 
-    const statusLines = statusOut
-      .split(/\r?\n/)
-      .filter((l) => l.trim().length > 0)
-      .map((line) => {
-        const file = line.slice(3).trim().replace(/\\/g, '/');
-        const wasPreExisting = baseline.has(file);
-        const touchedByAgent = agentEditedRel.has(file);
-        const tag =
-          touchedByAgent && wasPreExisting
-            ? '[pre-existing + z-code]'
-            : touchedByAgent
-            ? '[z-code]'
-            : '[pre-existing user change]';
-        return `${line}  ${tag}`;
-      });
-
-    let combined = `Git Status (${resolved.root.name}):\n${
-      statusLines.length > 0 ? statusLines.join('\n') : '(clean working tree)'
-    }\n\nGit Diff:\n${diffOut.trim() || '(no unstaged diff)'}`;
-
+    let combined = sections.join('\n\n---\n\n');
     if (Buffer.byteLength(combined, 'utf8') > budgets.maxOutputBytes) {
       combined = Buffer.from(combined, 'utf8').subarray(0, budgets.maxOutputBytes).toString('utf8') + '\n...[diff truncated]';
     }
@@ -1020,8 +1167,8 @@ export class ToolDispatcher {
       ok: true,
       content: combined,
       metadata: {
-        preExistingCount: baseline.size,
-        agentModifiedCount: agentEditedRel.size,
+        preExistingCount: totalPreExisting,
+        agentModifiedCount: totalAgentModified,
       },
     };
   }
@@ -1226,6 +1373,7 @@ export class ToolDispatcher {
 
     const proposal: EditProposal = {
       id: `prop_${crypto.randomBytes(5).toString('hex')}`,
+      rootName: resolved.root.name,
       rootPath: resolved.root.fsPath,
       relativePath: resolved.relativePath,
       absolutePath: resolved.absolutePath,
@@ -1668,16 +1816,78 @@ export function formatCommandSummary(rec: CommandExecutionRecord): string {
   return lines.join('\n');
 }
 
+const SPEC_DOC_PATTERN = /(^|\/)(prd|spec|rfc|architecture|design|readme|requirements|roadmap)[^/]*\.(md|txt|ya?ml|json)$/i;
+
+async function detectRepoStackSummary(rootFsPath: string): Promise<string[]> {
+  const notes: string[] = [];
+
+  // Node / TypeScript / JS
+  const pkgPath = path.join(rootFsPath, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(await fs.promises.readFile(pkgPath, 'utf8')) as {
+        name?: string;
+        scripts?: Record<string, string>;
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      };
+      const allDeps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+      const notable = [
+        'next', 'react', 'vue', 'angular', '@angular/core', 'svelte', 'astro',
+        '@nestjs/core', 'express', 'fastify', 'hono', 'prisma', 'drizzle-orm',
+        'typeorm', 'mongoose', 'tailwindcss', 'typescript', 'vite', 'vitest', 'jest', 'playwright',
+      ].filter((d) => d in allDeps);
+      const scripts = pkg.scripts ? Object.keys(pkg.scripts).slice(0, 8).join(', ') : '';
+      notes.push(
+        `Node/JS${pkg.name ? ` (${pkg.name})` : ''}${notable.length ? ` | Stack: ${notable.join(', ')}` : ''}${
+          scripts ? ` | Scripts: ${scripts}` : ''
+        }`
+      );
+    } catch {
+      notes.push('Node/JS (package.json present)');
+    }
+  }
+
+  // Python
+  if (fs.existsSync(path.join(rootFsPath, 'pyproject.toml')) || fs.existsSync(path.join(rootFsPath, 'requirements.txt'))) {
+    notes.push('Python (pyproject.toml / requirements.txt)');
+  }
+  // Rust / Go / Java / .NET / Docker
+  if (fs.existsSync(path.join(rootFsPath, 'Cargo.toml'))) notes.push('Rust (Cargo.toml)');
+  if (fs.existsSync(path.join(rootFsPath, 'go.mod'))) notes.push('Go (go.mod)');
+  if (fs.existsSync(path.join(rootFsPath, 'pom.xml')) || fs.existsSync(path.join(rootFsPath, 'build.gradle'))) {
+    notes.push('Java/JVM');
+  }
+  if (fs.existsSync(path.join(rootFsPath, 'Dockerfile')) || fs.existsSync(path.join(rootFsPath, 'docker-compose.yml')) || fs.existsSync(path.join(rootFsPath, 'docker-compose.yaml'))) {
+    notes.push('Docker');
+  }
+  return notes;
+}
+
 /**
- * Builds a concise depth-2 breadth-first architectural overview of open workspace roots
- * so models immediately understand repository structure on Turn 1.
+ * Builds a structured breadth-first architectural overview of all open workspace roots
+ * (detected tech stacks, scripts, PRD/spec/architecture docs, and directory layout)
+ * so models understand multi-repo architectures immediately on Turn 1.
  */
-export async function summarizeWorkspaceArchitecture(roots: WorkspaceRoot[], maxEntriesPerRoot = 60): Promise<string> {
+export async function summarizeWorkspaceArchitecture(
+  roots: WorkspaceRoot[],
+  maxEntriesPerRoot = 70,
+  maxDepth = 2
+): Promise<string> {
   if (roots.length === 0) return 'No workspace folder open.';
   const sections: string[] = [];
 
+  if (roots.length > 1) {
+    sections.push(
+      `Multi-Repository Workspace (${roots.length} roots: ${roots.map((r) => r.name).join(', ')}). Use "rootName:relative/path" or pass the "root" parameter when reading/editing specific repos; omitting "root" on search_text, list_files, read_architecture, or inspect_git_changes spans all repos.`
+    );
+  }
+
   for (const root of roots) {
     const entries: string[] = [];
+    const specDocs: string[] = [];
+    const stackNotes = await detectRepoStackSummary(root.fsPath);
+
     try {
       const queue: Array<{ dir: string; depth: number }> = [{ dir: root.fsPath, depth: 1 }];
       while (queue.length > 0 && entries.length < maxEntriesPerRoot) {
@@ -1699,20 +1909,32 @@ export async function summarizeWorkspaceArchitecture(roots: WorkspaceRoot[], max
           const rel = path.relative(root.fsPath, full).replace(/\\/g, '/');
           if (d.isDirectory()) {
             entries.push(`${rel}/`);
-            if (cur.depth < 2) {
+            if (cur.depth < maxDepth) {
               queue.push({ dir: full, depth: cur.depth + 1 });
             }
           } else {
             entries.push(rel);
+            if (SPEC_DOC_PATTERN.test(rel) && specDocs.length < 10) {
+              specDocs.push(rel);
+            }
           }
         }
       }
     } catch {
       // ignore unreadable root
     }
-    sections.push(
-      `Root "${root.name}" (${root.fsPath}):\n${entries.length > 0 ? entries.map((e) => `  ${e}`).join('\n') : '  (empty)'}`
+
+    const headerLines = [`=== Repo "${root.name}" (${root.fsPath}) ===`];
+    if (stackNotes.length > 0) {
+      headerLines.push(`Stack: ${stackNotes.join(' · ')}`);
+    }
+    if (specDocs.length > 0) {
+      headerLines.push(`Specs / Docs: ${specDocs.join(', ')}`);
+    }
+    headerLines.push(
+      `Structure:\n${entries.length > 0 ? entries.map((e) => `  ${e}`).join('\n') : '  (empty)'}`
     );
+    sections.push(headerLines.join('\n'));
   }
   return sections.join('\n\n');
 }

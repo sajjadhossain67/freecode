@@ -194,6 +194,7 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
       // Show conflict diff so user can inspect their newer edits vs Z Code's restore point
       await this.host.showDiffPreview({
         id: `conflict_${Date.now()}`,
+        rootName: '',
         rootPath: '',
         relativePath: `${outcome.entry.relativePath} (Undo Conflict)`,
         absolutePath: outcome.entry.absolutePath,
@@ -974,8 +975,9 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
     };
   }
 
-  private async handleAttachContext(kind: 'file' | 'selection' | 'diagnostics' | 'git-diff'): Promise<void> {
+  private async handleAttachContext(kind: 'file' | 'prd' | 'selection' | 'diagnostics' | 'git-diff'): Promise<void> {
     const conv = await this.ensureConversation();
+    const isMultiRoot = this.host.getWorkspaceRoots().length > 1;
 
     if (kind === 'selection') {
       const att = await this.captureSelectionAttachment();
@@ -984,30 +986,59 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
       } else {
         conv.attachments.push(att);
       }
-    } else if (kind === 'file') {
+    } else if (kind === 'file' || kind === 'prd') {
+      const isPrd = kind === 'prd';
       const uris = await vscode.window.showOpenDialog({
-        canSelectMany: true,
-        openLabel: 'Attach to Z Code Context',
+        canSelectMany: !isPrd,
+        openLabel: isPrd ? 'Attach PRD / Spec to Z Code' : 'Attach File(s) to Z Code Context',
         defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
+        ...(isPrd
+          ? {
+              filters: {
+                'Specs & Documents': ['md', 'markdown', 'txt', 'json', 'yaml', 'yml', 'rst', 'adoc'],
+                'All Files': ['*'],
+              },
+            }
+          : {}),
       });
       if (uris && uris.length > 0) {
         for (const uri of uris) {
-          const rel = vscode.workspace.asRelativePath(uri, false);
+          const folder = vscode.workspace.getWorkspaceFolder(uri);
+          const rootName = folder?.name;
+          const rel = folder
+            ? path.relative(folder.uri.fsPath, uri.fsPath).replace(/\\/g, '/')
+            : vscode.workspace.asRelativePath(uri, false);
           const open = await this.host.readOpenDocument(uri.fsPath);
           const content = open ? open.content : await fs.promises.readFile(uri.fsPath, 'utf8');
-          const maxAttach = Math.max(this.getBudgets().maxOutputBytes, 65_536);
+          const maxAttach = isPrd
+            ? Math.max(this.getBudgets().maxOutputBytes * 2, 524_288)
+            : Math.max(this.getBudgets().maxOutputBytes, 65_536);
           const capped = content.length > maxAttach ? content.slice(0, maxAttach) + '\n...[truncated]' : content;
+          const baseName = path.basename(rel);
+          const label = isPrd
+            ? `PRD: ${baseName}`
+            : isMultiRoot && rootName
+            ? `[${rootName}] ${baseName}`
+            : baseName;
           conv.attachments.push({
             id: `att_${crypto.randomBytes(4).toString('hex')}`,
-            kind: 'file',
-            label: path.basename(rel),
+            kind,
+            label,
+            rootName: isMultiRoot ? rootName : undefined,
             relativePath: rel,
+            rootPath: folder?.uri.fsPath,
             startLine: 1,
             endLine: capped.split(/\r?\n/).length,
             content: capped,
             estimatedTokens: estimateTokens(capped),
             truncated: content.length > maxAttach,
           });
+        }
+        if (isPrd) {
+          this.lastNotice = {
+            level: 'info',
+            text: `Attached PRD/Spec (${path.basename(uris[0].fsPath)}). Z Code will cross-reference it across all open repositories.`,
+          };
         }
       }
     } else if (kind === 'diagnostics') {

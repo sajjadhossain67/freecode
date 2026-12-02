@@ -68,6 +68,7 @@ export function buildSystemPrompt(opts: {
   workspaceSummary?: string;
   approvedPlan?: string;
   summary?: string;
+  hasPrd?: boolean;
 }): string {
   const parts: string[] = [
     'You are Z Code, a repository-aware coding assistant running inside VS Code.',
@@ -80,11 +81,17 @@ export function buildSystemPrompt(opts: {
     );
   } else if (opts.mode === 'plan') {
     parts.push(
-      'Current mode: PLAN (read-only). Inspect relevant files, identify affected components, and produce a clear, step-by-step implementation plan the user can review and approve before switching to Agent mode. Do not edit files or run commands.'
+      'Current mode: PLAN (read-only). Inspect relevant files across all open repositories, identify affected components and cross-repo contracts, and produce a clear, step-by-step implementation plan the user can review and approve before switching to Agent mode. Do not edit files or run commands.'
     );
   } else {
     parts.push(
-      'Current mode: AGENT. Inspect relevant files first, make targeted edits using propose_edit/apply_edit, verify changes with diagnostics or tests, and report actual observed results. Never claim tests passed unless you ran them and observed exit code 0.'
+      'Current mode: AGENT. Inspect relevant files first (use read_architecture / search_text / read_file across repos as needed), make targeted edits using propose_edit/apply_edit (supports search+replace, multi-hunk edits, or line ranges), verify changes with diagnostics or tests in each affected repo, and report actual observed results. Never claim tests passed unless you ran them and observed exit code 0.'
+    );
+  }
+
+  if (opts.hasPrd) {
+    parts.push(
+      'PRD / Specification Workflow Active: An authoritative PRD/specification file is attached. Carefully analyze every requirement, data model, API contract, UI behavior, and acceptance criterion in the PRD. Cross-reference it against ALL open repositories, explicitly call out any gaps or cross-repo contract mismatches, break work down per repository when multiple repos are affected, and verify each requirement before concluding.'
     );
   }
 
@@ -108,11 +115,31 @@ export function buildSystemPrompt(opts: {
   return parts.join('\n\n');
 }
 
+export function extractMarkdownOutline(content: string, maxHeadings = 25): string[] {
+  const headings: string[] = [];
+  for (const line of content.split(/\r?\n/)) {
+    const m = line.match(/^(#{1,4})\s+(.+)$/);
+    if (m) {
+      headings.push(`${'  '.repeat(m[1].length - 1)}- ${m[2].trim()}`);
+      if (headings.length >= maxHeadings) break;
+    }
+  }
+  return headings;
+}
+
 export function formatAttachmentsMessage(attachments: ContextAttachment[]): string {
   if (attachments.length === 0) return '';
-  const blocks = attachments.map((att) => {
+  // Put PRD/spec attachments first as authoritative context
+  const sorted = [...attachments].sort((a, b) => (a.kind === 'prd' ? -1 : b.kind === 'prd' ? 1 : 0));
+  const blocks = sorted.map((att) => {
     const range = att.startLine && att.endLine ? `:${att.startLine}-${att.endLine}` : '';
-    const loc = att.relativePath ? ` (${att.relativePath}${range})` : '';
+    const repoPrefix = att.rootName ? `${att.rootName}:` : '';
+    const loc = att.relativePath ? ` (${repoPrefix}${att.relativePath}${range})` : '';
+    if (att.kind === 'prd') {
+      const outline = extractMarkdownOutline(att.content);
+      const outlineBlock = outline.length > 0 ? `PRD Outline:\n${outline.join('\n')}\n\n` : '';
+      return `=== AUTHORITATIVE PRD / SPECIFICATION: ${att.label}${loc} ===\n${outlineBlock}${att.content}`;
+    }
     return `--- Attached ${att.kind}: ${att.label}${loc} ---\n${att.content}`;
   });
   return `Explicitly attached context:\n\n${blocks.join('\n\n')}`;
@@ -168,6 +195,7 @@ export class AgentOrchestrator {
       : undefined;
     let retriedWithoutTools = false;
 
+    const hasPrd = Boolean(input.attachments?.some((a) => a.kind === 'prd'));
     const makeSystemMsg = (useNativeTools: boolean): ChatMessage => ({
       id: `sys_${crypto.randomBytes(4).toString('hex')}`,
       role: 'system',
@@ -177,6 +205,7 @@ export class AgentOrchestrator {
         workspaceSummary: input.workspaceSummary,
         approvedPlan: input.approvedPlan,
         summary: input.summary,
+        hasPrd,
       }),
       timestamp: Date.now(),
     });
@@ -644,6 +673,8 @@ export class AgentOrchestrator {
 function summarizeToolCall(call: ToolCall): string {
   const args = call.arguments;
   switch (call.name) {
+    case 'read_architecture':
+      return args.root ? `Read architecture of ${String(args.root)}` : 'Read multi-repo architecture';
     case 'list_files':
       return `List files in ${String(args.path ?? '.')}`;
     case 'search_text':

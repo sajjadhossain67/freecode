@@ -55,7 +55,7 @@ export type WebviewToHostMessage =
   | { type: 'renameConversation'; conversationId: string; title: string }
   | { type: 'deleteConversation'; conversationId: string }
   | { type: 'exportConversation'; conversationId: string }
-  | { type: 'attachContext'; kind: 'file' | 'selection' | 'diagnostics' | 'git-diff' }
+  | { type: 'attachContext'; kind: 'file' | 'prd' | 'selection' | 'diagnostics' | 'git-diff' }
   | { type: 'removeAttachment'; attachmentId: string }
   | { type: 'approveTool'; approvalId: string; approved: boolean }
   | { type: 'openDiff'; proposalId: string }
@@ -201,8 +201,8 @@ export function validateWebviewMessage(raw: unknown): WebviewToHostMessage | und
       if (typeof msg.conversationId !== 'string' || typeof msg.title !== 'string') return undefined;
       return { type: 'renameConversation', conversationId: msg.conversationId, title: msg.title };
     case 'attachContext':
-      if (!['file', 'selection', 'diagnostics', 'git-diff'].includes(String(msg.kind))) return undefined;
-      return { type: 'attachContext', kind: msg.kind as 'file' | 'selection' | 'diagnostics' | 'git-diff' };
+      if (!['file', 'prd', 'selection', 'diagnostics', 'git-diff'].includes(String(msg.kind))) return undefined;
+      return { type: 'attachContext', kind: msg.kind as 'file' | 'prd' | 'selection' | 'diagnostics' | 'git-diff' };
     case 'removeAttachment':
       if (typeof msg.attachmentId !== 'string') return undefined;
       return { type: 'removeAttachment', attachmentId: msg.attachmentId };
