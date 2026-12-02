@@ -648,23 +648,51 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private async handleTestConnectionPayload(payload: SaveProfilePayload): Promise<void> {
+    const started = Date.now();
     const { profile } = this.buildTempProfileFromPayload(payload);
     const creds = await this.resolvePayloadCredentials(profile, payload);
-    const adapter = getProviderAdapter(profile.protocol);
-    const result = await adapter.testConnection({
-      profile,
-      credentials: creds,
-      policy: this.getTransportPolicy(),
-    });
-    if (result.error) {
-      result.error.message = this.secrets.redact(result.error.message, creds.sensitiveValues);
+    try {
+      const adapter = getProviderAdapter(profile.protocol);
+      const result = await adapter.testConnection({
+        profile,
+        credentials: creds,
+        policy: this.getTransportPolicy(),
+      });
+      if (result.error) {
+        result.error.message = this.secrets.redact(result.error.message, creds.sensitiveValues);
+      }
+      this.log(
+        `Connection test [${result.protocol}] host=${result.host} model=${result.modelId} ok=${result.ok}${
+          result.error ? ` error=${result.error.code}: ${result.error.message}` : ''
+        }`
+      );
+      this.postMessage({ type: 'connectionTestResult', result });
+    } catch (err) {
+      const message = this.secrets.redact(
+        err instanceof Error ? err.message : String(err),
+        creds.sensitiveValues
+      );
+      this.log(`Connection test error [${profile.protocol}]: ${message}`);
+      this.postMessage({
+        type: 'connectionTestResult',
+        result: {
+          ok: false,
+          host: formatDestinationHost(profile.baseUrl),
+          modelId: profile.modelId,
+          protocol: profile.protocol,
+          endpointUrl: profile.baseUrl,
+          latencyMs: Date.now() - started,
+          error: {
+            code: 'invalid_response',
+            message,
+            host: formatDestinationHost(profile.baseUrl),
+            modelId: profile.modelId,
+            protocol: profile.protocol,
+            retryable: false,
+          },
+        },
+      });
     }
-    this.log(
-      `Connection test [${result.protocol}] host=${result.host} model=${result.modelId} ok=${result.ok}${
-        result.error ? ` error=${result.error.code}: ${result.error.message}` : ''
-      }`
-    );
-    this.postMessage({ type: 'connectionTestResult', result });
   }
 
   private async handleDiscoverModels(payload: SaveProfilePayload): Promise<void> {

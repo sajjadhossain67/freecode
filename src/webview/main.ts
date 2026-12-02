@@ -30,6 +30,8 @@ let activeView: ActiveView = 'chat';
 let activeDrawer: ActiveDrawer = 'none';
 let streamingTextById: Record<string, string> = {};
 let lastConnTest: ConnectionTestResult | null = null;
+let isTestingConnection = false;
+let connTestStartedAt: number | null = null;
 let discoveredModels: ModelInfo[] = [];
 let discoveryError: string | null = null;
 let elapsedTimer: number | null = null;
@@ -255,20 +257,51 @@ function renderSetupOrProfiles(isSetup: boolean): string {
   );
   const profiles = state?.profiles ?? [];
 
-  const testResultHtml = lastConnTest
-    ? `<div class="zc-card ${lastConnTest.ok ? 'zc-banner-info' : 'zc-banner-error'}" role="status">
-        <div><strong>${lastConnTest.ok ? 'Connection OK' : 'Connection Failed'}</strong> (${lastConnTest.latencyMs} ms)</div>
-        <div class="zc-help">Host: ${escapeHtml(lastConnTest.host)} | Protocol: ${escapeHtml(lastConnTest.protocol)} | Model: ${escapeHtml(lastConnTest.modelId)}</div>
+  const testElapsed =
+    isTestingConnection && connTestStartedAt
+      ? `${((Date.now() - connTestStartedAt) / 1000).toFixed(1)}s`
+      : '';
+
+  const testResultHtml = isTestingConnection
+    ? `<div id="zc-conn-status" class="zc-conn-status zc-conn-testing" role="status" aria-live="polite">
+        <div class="zc-signal"><span class="zc-light zc-light-testing" aria-hidden="true"></span><span id="zc-conn-testing-label">Testing connection to ${escapeHtml(
+          formState.baseUrl
+        )} (${escapeHtml(formState.modelId || 'default')})… (${testElapsed})</span></div>
+        <div class="zc-help" style="margin-top:4px">Sending a minimal test prompt (no repository content is sent). First load of a local model may take a few seconds.</div>
+      </div>`
+    : lastConnTest
+    ? `<div id="zc-conn-status" class="zc-conn-status ${
+        lastConnTest.ok ? 'zc-conn-ok' : 'zc-conn-err'
+      }" role="status" aria-live="polite">
+        <div class="zc-signal">
+          <span class="zc-light ${lastConnTest.ok ? 'zc-light-ok' : 'zc-light-err'}" aria-hidden="true"></span>
+          <span>${lastConnTest.ok ? 'Connected' : 'Connection Failed'} (${lastConnTest.latencyMs} ms)</span>
+        </div>
+        <div class="zc-help" style="margin-top:4px">Host: ${escapeHtml(lastConnTest.host)} | Protocol: ${escapeHtml(
+          lastConnTest.protocol
+        )} | Model: ${escapeHtml(lastConnTest.modelId)}</div>
         <div class="zc-help">Endpoint: ${escapeHtml(lastConnTest.endpointUrl)} (No repository content was sent.)</div>
         ${lastConnTest.sampleReply ? `<div class="zc-help">Reply: ${escapeHtml(lastConnTest.sampleReply)}</div>` : ''}
-        ${lastConnTest.error ? `<div>Error (${escapeHtml(lastConnTest.error.code)}): ${escapeHtml(lastConnTest.error.message)}</div>` : ''}
+        ${
+          lastConnTest.error
+            ? `<div style="margin-top:4px;color:var(--zc-error)">Error (${escapeHtml(lastConnTest.error.code)}): ${escapeHtml(
+                lastConnTest.error.message
+              )}</div>`
+            : ''
+        }
       </div>`
+    : '';
+
+  const testBtnLightHtml = isTestingConnection
+    ? '<span class="zc-light zc-light-testing" aria-hidden="true"></span>'
+    : lastConnTest
+    ? `<span class="zc-light ${lastConnTest.ok ? 'zc-light-ok' : 'zc-light-err'}" aria-hidden="true"></span>`
     : '';
 
   const discoveredHtml =
     discoveredModels.length > 0
       ? `<div class="zc-field">
-          <label for="zc-discovered">Discovered Models (pick or type manually below)</label>
+          <label for="zc-discovered">Discovered Models (pick below or type manually above)</label>
           <select id="zc-discovered" class="zc-select">
             <option value="">-- Select discovered model --</option>
             ${discoveredModels
@@ -418,11 +451,13 @@ function renderSetupOrProfiles(isSetup: boolean): string {
         </details>
 
         <div class="zc-row" style="margin-top:10px">
-          <button type="button" class="zc-btn zc-btn-sec" id="zc-test-conn">4. Test Connection</button>
+          <button type="button" class="zc-btn zc-btn-sec" id="zc-test-conn" ${isTestingConnection ? 'disabled' : ''}>${testBtnLightHtml}${
+            isTestingConnection ? 'Testing…' : '4. Test Connection'
+          }</button>
           <button type="button" class="zc-btn" id="zc-save-profile">5. Save Profile &amp; Open Chat</button>
         </div>
+        ${testResultHtml}
       </div>
-      ${testResultHtml}
     </div>
   `;
 }
@@ -862,12 +897,17 @@ function manageElapsedTimer(): void {
     window.clearInterval(elapsedTimer);
     elapsedTimer = null;
   }
-  if (state?.isStreaming && state.streamStartedAt) {
+  if ((state?.isStreaming && state.streamStartedAt) || (isTestingConnection && connTestStartedAt)) {
     elapsedTimer = window.setInterval(() => {
       const el = document.getElementById('zc-stream-status');
       if (el && state?.streamStartedAt) {
         const secs = ((Date.now() - state.streamStartedAt) / 1000).toFixed(1);
         el.textContent = `${state.statusText ?? 'Working…'} (${secs}s)`;
+      }
+      const connEl = document.getElementById('zc-conn-testing-label');
+      if (connEl && isTestingConnection && connTestStartedAt) {
+        const secs = ((Date.now() - connTestStartedAt) / 1000).toFixed(1);
+        connEl.textContent = `Testing connection to ${formState.baseUrl} (${formState.modelId || 'default'})… (${secs}s)`;
       }
     }, 250);
   }
@@ -959,6 +999,10 @@ function bindEvents(): void {
   if (testConnBtn) {
     testConnBtn.onclick = () => {
       lastConnTest = null;
+      isTestingConnection = true;
+      connTestStartedAt = Date.now();
+      render();
+      document.getElementById('zc-conn-status')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       post({ type: 'testConnection', payload: buildFormPayload(false) });
     };
   }
@@ -1221,11 +1265,14 @@ window.addEventListener('message', (event: MessageEvent<HostToWebviewMessage>) =
     streamingTextById[msg.messageId] = msg.fullText;
     render();
   } else if (msg.type === 'connectionTestResult') {
+    isTestingConnection = false;
+    connTestStartedAt = null;
     lastConnTest = msg.result;
     if (msg.result.discoveredModels && msg.result.discoveredModels.length > 0) {
       discoveredModels = msg.result.discoveredModels;
     }
     render();
+    document.getElementById('zc-conn-status')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } else if (msg.type === 'modelsDiscovered') {
     discoveredModels = msg.models;
     discoveryError = msg.error ?? null;
