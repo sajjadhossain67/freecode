@@ -829,6 +829,7 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
         },
         onApprovalRequest: async (req) => {
           const approvalId = `appr_${crypto.randomBytes(4).toString('hex')}`;
+          this.statusText = `Waiting for your approval: ${req.summary}`;
           return new Promise((resolve) => {
             this.pendingApproval = {
               ui: {
@@ -841,7 +842,10 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
                 diffText: req.diffText,
                 commandDetails: req.commandDetails,
               },
-              resolve,
+              resolve: (decision) => {
+                this.statusText = decision.approved ? `Executing ${req.toolName}…` : `Rejected ${req.toolName}`;
+                resolve(decision);
+              },
             };
             void this.pushState();
           });

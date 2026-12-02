@@ -25,6 +25,7 @@ import {
 interface OllamaMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
+  tool_name?: string;
   tool_calls?: Array<{
     function: {
       name: string;
@@ -38,6 +39,7 @@ interface OllamaChunk {
   message?: {
     role?: string;
     content?: string;
+    thinking?: string;
     tool_calls?: Array<{
       id?: string;
       function?: {
@@ -70,6 +72,7 @@ function mapMessagesToOllama(messages: ChatMessage[]): OllamaMessage[] {
     if (m.role === 'tool') {
       return {
         role: 'tool',
+        ...(m.toolName ? { tool_name: m.toolName } : {}),
         content: m.content,
       };
     }

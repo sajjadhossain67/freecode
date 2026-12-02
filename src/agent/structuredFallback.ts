@@ -188,3 +188,58 @@ export function parseTextOnlyEditProposal(responseText: string): ParsedTextPropo
     },
   };
 }
+
+/**
+ * Extracts explicit `<tool_call>{"name": "...", "arguments": {...}}</tool_call>` XML blocks
+ * emitted in plain text by local GGUF / abliterated models (e.g. Qwen2.5-Coder / Qwen3 / Hermes)
+ * when the runtime's chat template does not parse them into structured `message.tool_calls`.
+ * Strictly requires valid JSON with string `name` and object `arguments` (never executes prose or bash fences).
+ */
+export function parseInlineXmlToolCalls(responseText: string): {
+  calls: ToolCall[];
+  errors: Array<{ id: string; name: string; error: string }>;
+} {
+  const calls: ToolCall[] = [];
+  const errors: Array<{ id: string; name: string; error: string }> = [];
+  const regex = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  const matches = Array.from(responseText.matchAll(regex));
+
+  for (const m of matches) {
+    const raw = m[1].trim();
+    const id = `xml_call_${crypto.randomBytes(4).toString('hex')}`;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      errors.push({
+        id,
+        name: '(malformed)',
+        error: `Invalid JSON inside <tool_call>: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      errors.push({ id, name: '(invalid)', error: '<tool_call> body must be a JSON object.' });
+      continue;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    const rawArgs = obj.arguments ?? obj.parameters ?? obj.args ?? {};
+    if (!name) {
+      errors.push({ id, name: '(missing)', error: '<tool_call> is missing a "name" string.' });
+      continue;
+    }
+    if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+      errors.push({ id, name, error: `<tool_call> arguments for "${name}" must be a JSON object.` });
+      continue;
+    }
+    calls.push({
+      id,
+      name,
+      arguments: rawArgs as Record<string, unknown>,
+      rawArguments: JSON.stringify(rawArgs),
+    });
+  }
+
+  return { calls, errors };
+}

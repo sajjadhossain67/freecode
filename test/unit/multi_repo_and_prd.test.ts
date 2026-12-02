@@ -201,3 +201,80 @@ test('PRD attachment injects PRD workflow prompt, extracts Markdown outline, and
   assert.ok(sysPrompt.includes('PRD / Specification Workflow Active'));
   assert.ok(sysPrompt.includes('ALL open repositories'));
 });
+
+test('Single parent folder with nested Git sub-repos, root-prefixed paths, parameter aliases, and inline <tool_call> edits', async () => {
+  const parentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-kraken-'));
+  const feDir = path.join(parentDir, 'frontend');
+  const beDir = path.join(parentDir, 'backend');
+  fs.mkdirSync(feDir, { recursive: true });
+  fs.mkdirSync(beDir, { recursive: true });
+
+  fs.writeFileSync(path.join(parentDir, 'README.md'), '# Kraken\n', 'utf8');
+  fs.writeFileSync(path.join(feDir, 'package.json'), JSON.stringify({ name: 'kraken-fe', dependencies: { next: '15.0.0' } }), 'utf8');
+  fs.writeFileSync(path.join(feDir, 'README.md'), '# Frontend\n', 'utf8');
+  fs.writeFileSync(path.join(beDir, 'requirements.txt'), 'fastapi\n', 'utf8');
+  fs.writeFileSync(path.join(beDir, 'README.md'), '# Backend\n', 'utf8');
+
+  for (const dir of [feDir, beDir]) {
+    git(dir, ['init']);
+    git(dir, ['config', 'user.email', 'dev@example.com']);
+    git(dir, ['config', 'user.name', 'Dev']);
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'init']);
+  }
+
+  try {
+    // Open ONLY the parent folder "kraken" (no .git at top level, two nested .git repos inside!)
+    const host = new NodeWorkspaceHost([{ name: 'kraken', fsPath: parentDir }]);
+    const dispatcher = new ToolDispatcher(host);
+
+    // 1. read_architecture discovers nested sub-repos & their stacks
+    const arch = await dispatcher.execute({ id: 'a1', name: 'read_architecture', arguments: {} }, AGENT_PERMS, BUDGETS);
+    assert.equal(arch.ok, true);
+    assert.ok(arch.content.includes('Sub-Repositories / Packages:'));
+    assert.ok(arch.content.includes('frontend/ [git repo]'));
+    assert.ok(arch.content.includes('backend/ [git repo]'));
+
+    // 2. Single-root workspace strips redundant "kraken/" or "kraken:" prefix cleanly AND accepts parameter aliases (file_path, old_text, new_text)!
+    const editRootReadme = await dispatcher.execute(
+      {
+        id: 'e1',
+        name: 'apply_edit',
+        arguments: {
+          file_path: 'kraken/README.md',
+          old_text: '# Kraken',
+          new_text: '# Kraken\nOwner: Webbly Media',
+        },
+      },
+      AGENT_PERMS,
+      BUDGETS
+    );
+    assert.equal(editRootReadme.ok, true, editRootReadme.content);
+    assert.ok(fs.readFileSync(path.join(parentDir, 'README.md'), 'utf8').includes('Owner: Webbly Media'));
+
+    // 3. Edit nested sub-repo using content alias (file_path + content -> newContent)
+    const editFeReadme = await dispatcher.execute(
+      {
+        id: 'e2',
+        name: 'apply_edit',
+        arguments: {
+          file_path: 'kraken:frontend/README.md',
+          content: '# Frontend\nOwner: Webbly Media\n',
+        },
+      },
+      AGENT_PERMS,
+      BUDGETS
+    );
+    assert.equal(editFeReadme.ok, true, editFeReadme.content);
+    assert.ok(fs.readFileSync(path.join(feDir, 'README.md'), 'utf8').includes('Owner: Webbly Media'));
+
+    // 4. inspect_git_changes automatically finds nested .git repos inside non-git parent folder!
+    const gitRes = await dispatcher.execute({ id: 'g1', name: 'inspect_git_changes', arguments: {} }, AGENT_PERMS, BUDGETS);
+    assert.equal(gitRes.ok, true, gitRes.content);
+    assert.ok(gitRes.content.includes('Git Status (kraken/frontend'));
+    assert.ok(gitRes.content.includes('Git Status (kraken/backend'));
+    assert.ok(gitRes.content.includes('README.md  [z-code]'));
+  } finally {
+    fs.rmSync(parentDir, { recursive: true, force: true });
+  }
+});

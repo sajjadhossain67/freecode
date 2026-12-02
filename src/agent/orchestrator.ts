@@ -17,7 +17,7 @@ import {
 import { getEffectiveCapabilities, ProviderAdapter } from '../providers/base';
 import { formatDestinationHost } from '../security/transport';
 import { getToolDefinitions, ToolDispatchCallbacks, ToolDispatcher } from '../tools/workspaceTools';
-import { parseTextOnlyEditProposal, TEXT_ONLY_PROPOSAL_SCHEMA_DOC } from './structuredFallback';
+import { parseInlineXmlToolCalls, parseTextOnlyEditProposal, TEXT_ONLY_PROPOSAL_SCHEMA_DOC } from './structuredFallback';
 
 export interface AgentRunInput {
   mode: AgentMode;
@@ -85,7 +85,7 @@ export function buildSystemPrompt(opts: {
     );
   } else {
     parts.push(
-      'Current mode: AGENT. Inspect relevant files first (use read_architecture / search_text / read_file across repos as needed), make targeted edits using propose_edit/apply_edit (supports search+replace, multi-hunk edits, or line ranges), verify changes with diagnostics or tests in each affected repo, and report actual observed results. Never claim tests passed unless you ran them and observed exit code 0.'
+      'Current mode: AGENT. You CAN and MUST use workspace tools directly to read and edit files across all open repositories and sub-repositories. Inspect relevant files first (read_architecture / list_files / search_text / read_file), then call apply_edit (with path + search/replace, edits, startLine/endLine/replace, or newContent) to edit files—Z Code will show the user a diff and approval prompt before writing. Verify changes with diagnostics or tests in each affected repo and report actual observed results. Never claim tests passed unless you ran them and observed exit code 0.'
     );
   }
 
@@ -432,8 +432,19 @@ export class AgentOrchestrator {
           }
         }
 
-        // For text-only models (nativeTools === false), inspect for structured edit proposals
-        if (!nativeTools && assembledCalls.length === 0 && malformedCallErrors.length === 0) {
+        // Fallback extraction for local GGUF/abliterated models that emit <tool_call>{...}</tool_call> in text
+        if (assembledCalls.length === 0 && malformedCallErrors.length === 0 && assistantText.includes('<tool_call>')) {
+          const xmlParsed = parseInlineXmlToolCalls(assistantText);
+          assembledCalls.push(...xmlParsed.calls);
+          malformedCallErrors.push(...xmlParsed.errors);
+        }
+
+        // Inspect for structured zcode-proposal edit blocks (in text-only mode, or if explicitly emitted)
+        if (
+          assembledCalls.length === 0 &&
+          malformedCallErrors.length === 0 &&
+          (!nativeTools || assistantText.includes('zcode-proposal') || assistantText.includes('"zcode_proposal"'))
+        ) {
           const parsedProposal = parseTextOnlyEditProposal(assistantText);
           if (parsedProposal.found) {
             if (!parsedProposal.valid) {

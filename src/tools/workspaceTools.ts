@@ -404,34 +404,39 @@ export class ToolDispatcher {
       };
     }
 
+    const normalizedCall: ToolCall = {
+      ...call,
+      arguments: normalizeToolArguments(call.name, call.arguments),
+    };
+
     try {
-      switch (call.name) {
+      switch (normalizedCall.name) {
         case 'read_architecture':
-          return await this.handleReadArchitecture(call, decision.requiresApproval, callbacks);
+          return await this.handleReadArchitecture(normalizedCall, decision.requiresApproval, callbacks);
         case 'list_files':
-          return await this.handleListFiles(call, decision.requiresApproval, callbacks);
+          return await this.handleListFiles(normalizedCall, decision.requiresApproval, callbacks);
         case 'search_text':
-          return await this.handleSearchText(call, decision.requiresApproval, callbacks);
+          return await this.handleSearchText(normalizedCall, decision.requiresApproval, callbacks);
         case 'read_file':
-          return await this.handleReadFile(call, decision.requiresApproval, budgets, callbacks);
+          return await this.handleReadFile(normalizedCall, decision.requiresApproval, budgets, callbacks);
         case 'read_diagnostics':
-          return await this.handleReadDiagnostics(call, decision.requiresApproval, callbacks);
+          return await this.handleReadDiagnostics(normalizedCall, decision.requiresApproval, callbacks);
         case 'inspect_git_changes':
-          return await this.handleInspectGitChanges(call, decision.requiresApproval, budgets, callbacks);
+          return await this.handleInspectGitChanges(normalizedCall, decision.requiresApproval, budgets, callbacks);
         case 'read_command_result':
-          return this.handleReadCommandResult(call);
+          return this.handleReadCommandResult(normalizedCall);
         case 'propose_edit':
-          return await this.handleProposeEdit(call, callbacks);
+          return await this.handleProposeEdit(normalizedCall, callbacks);
         case 'apply_edit':
-          return await this.handleApplyEdit(call, decision.requiresApproval, callbacks);
+          return await this.handleApplyEdit(normalizedCall, decision.requiresApproval, callbacks);
         case 'create_file':
-          return await this.handleCreateFile(call, decision.requiresApproval, callbacks);
+          return await this.handleCreateFile(normalizedCall, decision.requiresApproval, callbacks);
         case 'rename_file':
-          return await this.handleRenameFile(call, decision.requiresApproval, callbacks);
+          return await this.handleRenameFile(normalizedCall, decision.requiresApproval, callbacks);
         case 'delete_file':
-          return await this.handleDeleteFile(call, decision.requiresApproval, callbacks);
+          return await this.handleDeleteFile(normalizedCall, decision.requiresApproval, callbacks);
         case 'run_command':
-          return await this.handleRunCommand(call, settings, decision.requiresApproval, budgets, callbacks);
+          return await this.handleRunCommand(normalizedCall, settings, decision.requiresApproval, budgets, callbacks);
         default:
           return {
             toolCallId: call.id,
@@ -470,7 +475,7 @@ export class ToolDispatcher {
       return { ok: false, message: `Proposal "${proposalId}" is already ${proposal.status}.`, proposal };
     }
 
-    await this.captureGitBaseline(proposal.rootPath);
+    await this.captureGitBaseline(findContainingGitRoot(proposal.absolutePath, proposal.rootPath));
     const current = await this.readCurrentText(proposal.absolutePath);
     const currentHash = sha256(current);
     if (currentHash !== proposal.originalHash) {
@@ -1068,20 +1073,40 @@ export class ToolDispatcher {
     const rootName = typeof call.arguments.root === 'string' ? call.arguments.root : undefined;
     const relPath = typeof call.arguments.path === 'string' ? call.arguments.path : undefined;
     const allRoots = this.host.getWorkspaceRoots();
-    const inspectAllRoots = allRoots.length > 1 && !rootName && !relPath;
+    const inspectAllRoots = !rootName && !relPath;
 
-    const targets: Array<{ root: WorkspaceRoot; rel?: string }> = inspectAllRoots
+    const rawTargets: Array<{ root: WorkspaceRoot; rel?: string }> = inspectAllRoots
       ? allRoots.map((r) => ({ root: r }))
       : (() => {
           const resolved = resolveScopedPath(allRoots, relPath ?? '.', rootName);
           return [{ root: resolved.root, rel: relPath ? resolved.relativePath : undefined }];
         })();
 
+    // Expand parent workspace folders that contain nested Git repositories (e.g. kraken/frontend/.git, kraken/backend/.git)
+    const targets: Array<{ label: string; gitDir: string; rel?: string }> = [];
+    for (const t of rawTargets) {
+      if (t.rel || fs.existsSync(path.join(t.root.fsPath, '.git'))) {
+        targets.push({ label: t.root.name, gitDir: t.root.fsPath, rel: t.rel });
+      } else {
+        const nested = await discoverNestedGitRepos(t.root.fsPath);
+        if (nested.length > 0) {
+          for (const sub of nested) {
+            targets.push({
+              label: `${t.root.name}/${sub.relPath}`,
+              gitDir: sub.fsPath,
+            });
+          }
+        } else {
+          targets.push({ label: t.root.name, gitDir: t.root.fsPath });
+        }
+      }
+    }
+
     const approval = await this.requestApproval(requiresApproval, callbacks, {
       toolName: call.name,
       category: 'read',
-      summary: `Inspect Git changes in ${targets.map((t) => t.root.name).join(', ')}`,
-      affectedPaths: targets.map((t) => (t.rel ? `${t.root.name}:${t.rel}` : t.root.name)),
+      summary: `Inspect Git changes in ${targets.map((t) => t.label).join(', ')}`,
+      affectedPaths: targets.map((t) => (t.rel ? `${t.label}:${t.rel}` : t.label)),
     });
     if (!approval.approved) {
       return { toolCallId: call.id, toolName: call.name, ok: false, content: approval.reason ?? 'User rejected inspect_git_changes.', error: approval.reason };
@@ -1093,12 +1118,13 @@ export class ToolDispatcher {
     let anySucceeded = false;
 
     for (const target of targets) {
-      await this.captureGitBaseline(target.root.fsPath);
-      const baseline = this.preExistingDirtyByRoot.get(target.root.fsPath) ?? new Set<string>();
+      await this.captureGitBaseline(target.gitDir);
+      const baseline = this.preExistingDirtyByRoot.get(target.gitDir) ?? new Set<string>();
       const agentEditedRel = new Set(
         this.undoManager
           .getModifiedPaths()
-          .map((abs) => path.relative(target.root.fsPath, abs).replace(/\\/g, '/'))
+          .map((abs) => path.relative(target.gitDir, abs).replace(/\\/g, '/'))
+          .filter((r) => !r.startsWith('..'))
       );
       totalPreExisting += baseline.size;
       totalAgentModified += agentEditedRel.size;
@@ -1106,16 +1132,16 @@ export class ToolDispatcher {
       try {
         let branch = '';
         try {
-          branch = (await this.execGit(target.root.fsPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+          branch = (await this.execGit(target.gitDir, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
         } catch {
           branch = '';
         }
-        const statusOut = await this.execGit(target.root.fsPath, ['status', '--porcelain']);
+        const statusOut = await this.execGit(target.gitDir, ['status', '--porcelain']);
         const diffArgs = ['diff'];
         if (target.rel && target.rel !== '.') {
           diffArgs.push('--', target.rel);
         }
-        const diffOut = await this.execGit(target.root.fsPath, diffArgs);
+        const diffOut = await this.execGit(target.gitDir, diffArgs);
         anySucceeded = true;
 
         const statusLines = statusOut
@@ -1135,13 +1161,13 @@ export class ToolDispatcher {
           });
 
         sections.push(
-          `Git Status (${target.root.name}${branch ? ` @ ${branch}` : ''}):\n${
+          `Git Status (${target.label}${branch ? ` @ ${branch}` : ''}):\n${
             statusLines.length > 0 ? statusLines.join('\n') : '(clean working tree)'
-          }\n\nGit Diff (${target.root.name}):\n${diffOut.trim() || '(no unstaged diff)'}`
+          }\n\nGit Diff (${target.label}):\n${diffOut.trim() || '(no unstaged diff)'}`
         );
       } catch (err) {
         sections.push(
-          `Git inspection unavailable in "${target.root.name}": ${err instanceof Error ? err.message : String(err)}`
+          `Git inspection unavailable in "${target.label}": ${err instanceof Error ? err.message : String(err)}`
         );
       }
     }
@@ -1572,7 +1598,7 @@ export class ToolDispatcher {
       return { toolCallId: call.id, toolName: call.name, ok: false, content: `Collision: "${resolved.relativePath}" was created before approval completed.`, error: 'Collision' };
     }
 
-    await this.captureGitBaseline(resolved.root.fsPath);
+    await this.captureGitBaseline(findContainingGitRoot(resolved.absolutePath, resolved.root.fsPath));
     await this.host.createFile(resolved.absolutePath, content);
     op.status = 'applied';
     const afterHash = sha256(content);
@@ -1633,7 +1659,7 @@ export class ToolDispatcher {
       return { toolCallId: call.id, toolName: call.name, ok: false, content: approval.reason ?? `User rejected rename.`, error: 'Rejected by user' };
     }
 
-    await this.captureGitBaseline(fromResolved.root.fsPath);
+    await this.captureGitBaseline(findContainingGitRoot(fromResolved.absolutePath, fromResolved.root.fsPath));
     await this.host.renameFile(fromResolved.absolutePath, toResolved.absolutePath);
     const undoId = `undo_ren_${crypto.randomBytes(4).toString('hex')}`;
     this.undoManager.record({
@@ -1688,7 +1714,7 @@ export class ToolDispatcher {
       return { toolCallId: call.id, toolName: call.name, ok: false, content: approval.reason ?? `User rejected deleting ${resolved.relativePath}.`, error: 'Rejected by user' };
     }
 
-    await this.captureGitBaseline(resolved.root.fsPath);
+    await this.captureGitBaseline(findContainingGitRoot(resolved.absolutePath, resolved.root.fsPath));
     await this.host.deleteFile(resolved.absolutePath);
     const undoId = `undo_del_${crypto.randomBytes(4).toString('hex')}`;
     this.undoManager.record({
@@ -1787,6 +1813,139 @@ export class ToolDispatcher {
       },
     };
   }
+}
+
+/**
+ * Normalizes common parameter aliases emitted by local/remote LLMs so valid intent
+ * (e.g. file_path/old_text/new_text/content) never fails on minor schema naming differences.
+ */
+export function normalizeToolArguments(toolName: string, raw: Record<string, unknown>): Record<string, unknown> {
+  const args: Record<string, unknown> = { ...raw };
+
+  if (args.path === undefined) {
+    const alias = args.file_path ?? args.filePath ?? args.file ?? args.filename ?? args.target_file ?? args.directory ?? args.dir;
+    if (typeof alias === 'string') args.path = alias;
+  }
+  if (args.root === undefined) {
+    const alias = args.repo ?? args.repository ?? args.workspace;
+    if (typeof alias === 'string') args.root = alias;
+  }
+  if (args.startLine === undefined && (typeof args.start_line === 'number' || typeof args.from_line === 'number')) {
+    args.startLine = args.start_line ?? args.from_line;
+  }
+  if (args.endLine === undefined && (typeof args.end_line === 'number' || typeof args.to_line === 'number')) {
+    args.endLine = args.end_line ?? args.to_line;
+  }
+
+  if (toolName === 'propose_edit' || toolName === 'apply_edit') {
+    if (args.proposalId === undefined && typeof args.proposal_id === 'string') {
+      args.proposalId = args.proposal_id;
+    }
+    if (args.search === undefined) {
+      const alias = args.old_text ?? args.oldText ?? args.old_string ?? args.oldString ?? args.find ?? args.target;
+      if (typeof alias === 'string') args.search = alias;
+    }
+    if (args.replace === undefined) {
+      const alias = args.new_text ?? args.newText ?? args.new_string ?? args.newString ?? args.replacement;
+      if (typeof alias === 'string') args.replace = alias;
+    }
+    if (args.newContent === undefined && args.search === undefined && args.edits === undefined && args.startLine === undefined) {
+      const alias = args.new_content ?? args.content ?? args.file_content ?? args.text;
+      if (typeof alias === 'string') args.newContent = alias;
+    }
+    if (Array.isArray(args.edits)) {
+      args.edits = args.edits.map((item) => {
+        if (!item || typeof item !== 'object') return item;
+        const obj = item as Record<string, unknown>;
+        return {
+          ...obj,
+          search: obj.search ?? obj.old_text ?? obj.oldText ?? obj.old_string ?? obj.oldString ?? obj.target,
+          replace: obj.replace ?? obj.new_text ?? obj.newText ?? obj.new_string ?? obj.newString ?? obj.replacement,
+        };
+      });
+    }
+  } else if (toolName === 'create_file') {
+    if (args.content === undefined) {
+      const alias = args.newContent ?? args.new_content ?? args.text ?? args.body;
+      if (typeof alias === 'string') args.content = alias;
+    }
+  } else if (toolName === 'rename_file') {
+    if (args.fromPath === undefined) {
+      const alias = args.from_path ?? args.old_path ?? args.oldPath ?? args.source ?? args.from;
+      if (typeof alias === 'string') args.fromPath = alias;
+    }
+    if (args.toPath === undefined) {
+      const alias = args.to_path ?? args.new_path ?? args.newPath ?? args.destination ?? args.dest ?? args.to;
+      if (typeof alias === 'string') args.toPath = alias;
+    }
+  } else if (toolName === 'search_text') {
+    if (args.query === undefined) {
+      const alias = args.pattern ?? args.search ?? args.text;
+      if (typeof alias === 'string') args.query = alias;
+    }
+  } else if (toolName === 'run_command') {
+    if (args.command === undefined && typeof args.cmd === 'string') {
+      args.command = args.cmd;
+    }
+  } else if (toolName === 'read_command_result') {
+    if (args.commandId === undefined && typeof args.command_id === 'string') {
+      args.commandId = args.command_id;
+    }
+  }
+
+  return args;
+}
+
+/**
+ * Discovers nested Git repositories (depth 1-2) inside a parent workspace directory
+ * (e.g. a single VS Code folder "kraken/" containing "kraken/frontend/.git" and "kraken/backend/.git").
+ */
+function findContainingGitRoot(targetFilePath: string, stopAtRoot: string): string {
+  const stopNorm = path.resolve(stopAtRoot).toLowerCase();
+  let cur = path.dirname(path.resolve(targetFilePath));
+  while (true) {
+    if (fs.existsSync(path.join(cur, '.git'))) {
+      return cur;
+    }
+    if (cur.toLowerCase() === stopNorm) {
+      return stopAtRoot;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) {
+      return stopAtRoot;
+    }
+    cur = parent;
+  }
+}
+
+export async function discoverNestedGitRepos(rootFsPath: string, maxDepth = 2): Promise<Array<{ relPath: string; fsPath: string }>> {
+  const found: Array<{ relPath: string; fsPath: string }> = [];
+  const queue: Array<{ dir: string; depth: number }> = [{ dir: rootFsPath, depth: 0 }];
+
+  while (queue.length > 0 && found.length < 20) {
+    const cur = queue.shift()!;
+    if (cur.depth >= maxDepth) continue;
+    let dirents: fs.Dirent[];
+    try {
+      dirents = await fs.promises.readdir(cur.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    dirents.sort((a, b) => a.name.localeCompare(b.name));
+    for (const d of dirents) {
+      if (!d.isDirectory() || DEFAULT_IGNORES.has(d.name) || d.name.startsWith('.')) continue;
+      const child = path.join(cur.dir, d.name);
+      if (fs.existsSync(path.join(child, '.git'))) {
+        found.push({
+          relPath: path.relative(rootFsPath, child).replace(/\\/g, '/'),
+          fsPath: child,
+        });
+      } else if (cur.depth + 1 < maxDepth) {
+        queue.push({ dir: child, depth: cur.depth + 1 });
+      }
+    }
+  }
+  return found;
 }
 
 function countOccurrences(haystack: string, needle: string): number {
@@ -1928,6 +2087,30 @@ export async function summarizeWorkspaceArchitecture(
     if (stackNotes.length > 0) {
       headerLines.push(`Stack: ${stackNotes.join(' · ')}`);
     }
+
+    // Detect nested sub-repositories / sub-projects inside a parent workspace folder (e.g. kraken/frontend, kraken/backend)
+    const nestedRepos: string[] = [];
+    try {
+      const topDirs = (await fs.promises.readdir(root.fsPath, { withFileTypes: true }))
+        .filter((d) => d.isDirectory() && !DEFAULT_IGNORES.has(d.name) && !d.name.startsWith('.'))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const d of topDirs.slice(0, 15)) {
+        const subPath = path.join(root.fsPath, d.name);
+        const isGit = fs.existsSync(path.join(subPath, '.git'));
+        const subStack = await detectRepoStackSummary(subPath);
+        if (isGit || subStack.length > 0) {
+          nestedRepos.push(
+            `  - ${d.name}/${isGit ? ' [git repo]' : ''}${subStack.length ? ` — ${subStack.join(' · ')}` : ''}`
+          );
+        }
+      }
+    } catch {
+      // ignore
+    }
+    if (nestedRepos.length > 0) {
+      headerLines.push(`Sub-Repositories / Packages:\n${nestedRepos.join('\n')}`);
+    }
+
     if (specDocs.length > 0) {
       headerLines.push(`Specs / Docs: ${specDocs.join(', ')}`);
     }
