@@ -284,12 +284,20 @@ function renderSetupOrProfiles(isSetup: boolean): string {
       ? `${((Date.now() - connTestStartedAt) / 1000).toFixed(1)}s`
       : '';
 
+  const connStatusPillHtml = isTestingConnection
+    ? `<span id="zc-conn-pill" class="zc-pill zc-pill-testing" role="status" aria-live="polite"><span class="zc-light zc-light-testing" aria-hidden="true"></span><span id="zc-conn-pill-text">Testing… ${testElapsed}</span></span>`
+    : lastConnTest
+    ? lastConnTest.ok
+      ? `<span id="zc-conn-pill" class="zc-pill zc-pill-ok" role="status"><span class="zc-light zc-light-ok" aria-hidden="true"></span>Connected · ${lastConnTest.latencyMs} ms</span>`
+      : `<span id="zc-conn-pill" class="zc-pill zc-pill-err" role="status"><span class="zc-light zc-light-err" aria-hidden="true"></span>Failed (${escapeHtml(lastConnTest.error?.code ?? 'error')})</span>`
+    : `<span id="zc-conn-pill" class="zc-pill"><span class="zc-light zc-light-off" aria-hidden="true"></span>Not tested</span>`;
+
   const testResultHtml = isTestingConnection
     ? `<div id="zc-conn-status" class="zc-conn-status zc-conn-testing" role="status" aria-live="polite">
-        <div class="zc-signal"><span class="zc-light zc-light-testing" aria-hidden="true"></span><span id="zc-conn-testing-label">Testing connection to ${escapeHtml(
-          formState.baseUrl
-        )} (${escapeHtml(formState.modelId || 'default')})… (${testElapsed})</span></div>
-        <div class="zc-help" style="margin-top:4px">Sending a minimal test prompt (no repository content is sent). First load of a local model may take a few seconds.</div>
+        <div class="zc-signal"><span class="zc-light zc-light-testing" aria-hidden="true"></span><span id="zc-conn-testing-label">Testing ${escapeHtml(
+          formState.modelId || 'model'
+        )} @ ${escapeHtml(formState.baseUrl)}… (${testElapsed})</span></div>
+        <div class="zc-help" style="margin-top:4px">Sending a minimal test prompt (no repository content is sent). Cold-loading a local model may take a few seconds.</div>
       </div>`
     : lastConnTest
     ? `<div id="zc-conn-status" class="zc-conn-status ${
@@ -297,16 +305,15 @@ function renderSetupOrProfiles(isSetup: boolean): string {
       }" role="status" aria-live="polite">
         <div class="zc-signal">
           <span class="zc-light ${lastConnTest.ok ? 'zc-light-ok' : 'zc-light-err'}" aria-hidden="true"></span>
-          <span>${lastConnTest.ok ? 'Connected' : 'Connection Failed'} (${lastConnTest.latencyMs} ms)</span>
+          <span>${lastConnTest.ok ? 'Connection Verified' : 'Connection Failed'} · ${lastConnTest.latencyMs} ms</span>
         </div>
-        <div class="zc-help" style="margin-top:4px">Host: ${escapeHtml(lastConnTest.host)} | Protocol: ${escapeHtml(
-          lastConnTest.protocol
-        )} | Model: ${escapeHtml(lastConnTest.modelId)}</div>
-        <div class="zc-help">Endpoint: ${escapeHtml(lastConnTest.endpointUrl)} (No repository content was sent.)</div>
-        ${lastConnTest.sampleReply ? `<div class="zc-help">Reply: ${escapeHtml(lastConnTest.sampleReply)}</div>` : ''}
+        <div class="zc-help zc-mono" style="margin-top:4px">${escapeHtml(lastConnTest.protocol)} → ${escapeHtml(
+          lastConnTest.endpointUrl
+        )} (${escapeHtml(lastConnTest.modelId)})</div>
+        ${lastConnTest.sampleReply ? `<div class="zc-help" style="margin-top:2px">Reply: "${escapeHtml(lastConnTest.sampleReply)}" · Zero repo data sent</div>` : ''}
         ${
           lastConnTest.error
-            ? `<div style="margin-top:4px;color:var(--zc-error)">Error (${escapeHtml(lastConnTest.error.code)}): ${escapeHtml(
+            ? `<div style="margin-top:5px;color:var(--zc-error)">${escapeHtml(lastConnTest.error.code)}: ${escapeHtml(
                 lastConnTest.error.message
               )}</div>`
             : ''
@@ -314,18 +321,12 @@ function renderSetupOrProfiles(isSetup: boolean): string {
       </div>`
     : '';
 
-  const testBtnLightHtml = isTestingConnection
-    ? '<span class="zc-light zc-light-testing" aria-hidden="true"></span>'
-    : lastConnTest
-    ? `<span class="zc-light ${lastConnTest.ok ? 'zc-light-ok' : 'zc-light-err'}" aria-hidden="true"></span>`
-    : '';
-
   const discoveredHtml =
     discoveredModels.length > 0
       ? `<div class="zc-field">
-          <label for="zc-discovered">Discovered Models (pick below or type manually above)</label>
-          <select id="zc-discovered" class="zc-select">
-            <option value="">-- Select discovered model --</option>
+          <label for="zc-discovered">Discovered Models (${discoveredModels.length})</label>
+          <select id="zc-discovered" class="zc-select zc-mono">
+            <option value="">— Pick an installed/listed model —</option>
             ${discoveredModels
               .map(
                 (m) =>
@@ -336,29 +337,38 @@ function renderSetupOrProfiles(isSetup: boolean): string {
               .join('')}
           </select>
         </div>`
-      : discoveryError
-      ? `<div class="zc-help">Model discovery unavailable (${escapeHtml(discoveryError)}). Enter any Model ID manually below.</div>`
-      : '';
+      : `<div class="zc-field">
+          <label>Discovered Models</label>
+          <div class="zc-help" style="padding:6px 0">${
+            discoveryError
+              ? `Discovery unavailable (${escapeHtml(discoveryError)}). Enter any Model ID manually.`
+              : 'Click Discover to list available models, or type any Model ID manually.'
+          }</div>
+        </div>`;
 
   const existingProfilesHtml =
     !isSetup && profiles.length > 0
       ? `<div class="zc-card">
           <div class="zc-row-between" style="margin-bottom:6px">
-            <strong>Saved Profiles (${profiles.length})</strong>
+            <span class="zc-section-title" style="margin-bottom:0">Saved Profiles (${profiles.length})</span>
             <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-new-profile">+ New Profile</button>
           </div>
           ${profiles
             .map(
-              (p) => `<div class="zc-row-between" style="padding:4px 0;border-top:1px solid var(--zc-border)">
-                <div style="min-width:0">
-                  <div><span class="zc-light ${
-                    p.id === state?.activeProfileId ? 'zc-light-ok' : 'zc-light-off'
-                  }" style="margin-right:5px" aria-hidden="true"></span><strong>${escapeHtml(p.name)}</strong> ${
-                    p.id === state?.activeProfileId ? '<span class="zc-pill zc-pill-local">Active</span>' : ''
-                  }</div>
-                  <div class="zc-help">${escapeHtml(p.protocol)} · ${escapeHtml(p.modelId)} · ${escapeHtml(p.baseUrl)}</div>
+              (p) => `<div class="zc-profile-item">
+                <div class="zc-profile-meta">
+                  <div class="zc-profile-title">
+                    <span class="zc-light ${
+                      p.id === state?.activeProfileId ? 'zc-light-ok' : 'zc-light-off'
+                    }" aria-hidden="true"></span>
+                    <strong>${escapeHtml(p.name)}</strong>
+                    ${p.id === state?.activeProfileId ? '<span class="zc-pill zc-pill-local">Active</span>' : ''}
+                  </div>
+                  <div class="zc-profile-sub zc-mono">${escapeHtml(p.protocol)} · ${escapeHtml(p.modelId)} · ${escapeHtml(
+                    p.baseUrl
+                  )}</div>
                 </div>
-                <div class="zc-row">
+                <div class="zc-row zc-nowrap">
                   <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-edit-profile="${escapeHtml(p.id)}">Edit</button>
                   <button type="button" class="zc-btn zc-btn-danger zc-btn-sm" data-del-profile="${escapeHtml(p.id)}">Delete</button>
                 </div>
@@ -370,121 +380,143 @@ function renderSetupOrProfiles(isSetup: boolean): string {
 
   return `
     <div class="zc-header">
-      <div class="zc-row-between">
-        <span class="zc-brand"><span class="zc-logo">Z</span><span class="zc-title">${
-          isSetup ? 'Z Code — Provider Setup' : 'Z Code — Provider Profiles'
-        }</span></span>
-        ${!isSetup ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-back-chat">← Chat</button>` : ''}
+      <div class="zc-header-inner">
+        <div class="zc-row-between zc-nowrap">
+          <span class="zc-brand"><span class="zc-logo">Z</span><span class="zc-title">${
+            isSetup ? 'Z Code — Provider Setup' : 'Z Code — Provider Profiles'
+          }</span></span>
+          ${!isSetup ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-back-chat">← Chat</button>` : ''}
+        </div>
+        <div class="zc-help">No account, relay, or token limit. Credentials stay in VS Code SecretStorage.</div>
       </div>
-      <div class="zc-help">No account, relay, or token limit. Credentials stay in VS Code SecretStorage.</div>
     </div>
+
     <div class="zc-main">
-      ${existingProfilesHtml}
-      <div class="zc-card">
-        <div class="zc-field">
-          <label>1. Provider Location</label>
-          <div class="zc-mode-bar" role="radiogroup" aria-label="Provider location">
-            <button type="button" class="zc-mode-btn ${formState.stepKind === 'local' ? 'active' : ''}" data-step-kind="local">Local model</button>
-            <button type="button" class="zc-mode-btn ${formState.stepKind === 'remote' ? 'active' : ''}" data-step-kind="remote">Remote provider</button>
+      <div class="zc-container">
+        ${existingProfilesHtml}
+
+        <div class="zc-card zc-field-stack">
+          <div class="zc-field">
+            <label>1. Provider Location</label>
+            <div class="zc-mode-bar" role="radiogroup" aria-label="Provider location">
+              <button type="button" class="zc-mode-btn ${formState.stepKind === 'local' ? 'active' : ''}" data-step-kind="local">Local model</button>
+              <button type="button" class="zc-mode-btn ${formState.stepKind === 'remote' ? 'active' : ''}" data-step-kind="remote">Remote provider</button>
+            </div>
           </div>
-        </div>
 
-        <div class="zc-field">
-          <label for="zc-preset">2. Preset or Custom Endpoint</label>
-          <select id="zc-preset" class="zc-select">
-            ${presets
-              .map(
-                (p) =>
-                  `<option value="${escapeHtml(p.id)}" ${p.id === formState.presetId ? 'selected' : ''}>${escapeHtml(
-                    p.label
-                  )}</option>`
-              )
-              .join('')}
-          </select>
-        </div>
-
-        <div class="zc-field">
-          <label for="zc-prof-name">Profile Name</label>
-          <input id="zc-prof-name" class="zc-input" type="text" value="${escapeHtml(formState.name)}" placeholder="e.g. Local Ollama 11435" />
-        </div>
-
-        <div class="zc-field">
-          <label for="zc-protocol">Protocol Family</label>
-          <select id="zc-protocol" class="zc-select">
-            <option value="ollama" ${formState.protocol === 'ollama' ? 'selected' : ''}>Ollama Native (/api/chat)</option>
-            <option value="openai-compatible" ${formState.protocol === 'openai-compatible' ? 'selected' : ''}>OpenAI-Compatible Chat Completions</option>
-            <option value="anthropic" ${formState.protocol === 'anthropic' ? 'selected' : ''}>Anthropic Messages (/v1/messages)</option>
-            <option value="gemini" ${formState.protocol === 'gemini' ? 'selected' : ''}>Gemini Native (generateContent)</option>
-          </select>
-        </div>
-
-        ${
-          formState.protocol === 'ollama'
-            ? `<div class="zc-field">
-                <label for="zc-ollama-port">Ollama Port (default 11434, e.g. 11435)</label>
-                <input id="zc-ollama-port" class="zc-input" type="text" value="${escapeHtml(formState.ollamaPort)}" placeholder="11434" />
-              </div>`
-            : ''
-        }
-
-        <div class="zc-field">
-          <label for="zc-base-url">3. Base URL (editable base path; duplicate /v1/v1 prevented)</label>
-          <input id="zc-base-url" class="zc-input" type="text" value="${escapeHtml(formState.baseUrl)}" placeholder="http://127.0.0.1:11434" />
-        </div>
-
-        <div class="zc-field">
-          <label for="zc-api-key">API Key (optional for local; stored only in VS Code SecretStorage)</label>
-          <input id="zc-api-key" class="zc-input" type="password" value="${escapeHtml(formState.apiKey)}" placeholder="Leave blank if unchanged or not required" autocomplete="off" />
-        </div>
-
-        <div class="zc-field">
-          <div class="zc-row-between">
-            <label for="zc-model-id">Model ID (any arbitrary, private, fine-tuned, or unfiltered model ID)</label>
-            <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-discover-btn">Discover Models</button>
-          </div>
-          <input id="zc-model-id" class="zc-input" type="text" value="${escapeHtml(formState.modelId)}" placeholder="e.g. qwen2.5-coder:7b or custom-model" />
-        </div>
-
-        ${discoveredHtml}
-
-        <details style="margin:8px 0">
-          <summary style="cursor:pointer;font-weight:600;font-size:12px">Capabilities, Budgets & LAN Overrides</summary>
-          <div style="padding-top:8px">
-            <label class="zc-checkbox"><input id="zc-cap-tools" type="checkbox" ${formState.nativeTools ? 'checked' : ''} /> Supports native tool calling (uncheck for text-only structured edit mode)</label>
-            <label class="zc-checkbox"><input id="zc-cap-stream" type="checkbox" ${formState.streaming ? 'checked' : ''} /> Enable streaming</label>
-            <label class="zc-checkbox"><input id="zc-cap-lan" type="checkbox" ${formState.allowLan ? 'checked' : ''} /> Explicitly allow private LAN host for this profile (when Local-Only is off)</label>
-            <div class="zc-field" style="margin-top:6px">
-              <label for="zc-ctx-win">Context Window Tokens (0 or blank = no client compaction)</label>
-              <input id="zc-ctx-win" class="zc-input" type="number" value="${escapeHtml(formState.contextWindowTokens)}" placeholder="32768" />
+          <div class="zc-grid-2">
+            <div class="zc-field">
+              <label for="zc-preset">2. Preset or Custom</label>
+              <select id="zc-preset" class="zc-select">
+                ${presets
+                  .map(
+                    (p) =>
+                      `<option value="${escapeHtml(p.id)}" ${p.id === formState.presetId ? 'selected' : ''}>${escapeHtml(
+                        p.label
+                      )}</option>`
+                  )
+                  .join('')}
+              </select>
             </div>
             <div class="zc-field">
-              <label for="zc-resp-budget">Response Max Tokens (optional)</label>
-              <input id="zc-resp-budget" class="zc-input" type="number" value="${escapeHtml(formState.responseBudgetTokens)}" placeholder="optional" />
-            </div>
-            <div class="zc-field">
-              <label for="zc-timeout">Request Timeout (ms)</label>
-              <input id="zc-timeout" class="zc-input" type="number" value="${escapeHtml(formState.requestTimeoutMs)}" />
-            </div>
-            <div class="zc-row">
-              <div class="zc-field" style="flex:1">
-                <label for="zc-temp">Temperature</label>
-                <input id="zc-temp" class="zc-input" type="number" step="0.1" value="${escapeHtml(formState.temperature)}" placeholder="default" />
-              </div>
-              <div class="zc-field" style="flex:1">
-                <label for="zc-top-p">Top P</label>
-                <input id="zc-top-p" class="zc-input" type="number" step="0.05" value="${escapeHtml(formState.topP)}" placeholder="default" />
-              </div>
+              <label for="zc-prof-name">Profile Name</label>
+              <input id="zc-prof-name" class="zc-input" type="text" value="${escapeHtml(formState.name)}" placeholder="e.g. Local Ollama 11435" />
             </div>
           </div>
-        </details>
 
-        <div class="zc-row" style="margin-top:10px">
-          <button type="button" class="zc-btn zc-btn-sec" id="zc-test-conn" ${isTestingConnection ? 'disabled' : ''}>${testBtnLightHtml}${
+          <div class="zc-grid-2">
+            <div class="zc-field">
+              <label for="zc-protocol">Protocol Family</label>
+              <select id="zc-protocol" class="zc-select">
+                <option value="ollama" ${formState.protocol === 'ollama' ? 'selected' : ''}>Ollama Native (/api/chat)</option>
+                <option value="openai-compatible" ${formState.protocol === 'openai-compatible' ? 'selected' : ''}>OpenAI-Compatible Chat Completions</option>
+                <option value="anthropic" ${formState.protocol === 'anthropic' ? 'selected' : ''}>Anthropic Messages (/v1/messages)</option>
+                <option value="gemini" ${formState.protocol === 'gemini' ? 'selected' : ''}>Gemini Native (generateContent)</option>
+              </select>
+            </div>
+            ${
+              formState.protocol === 'ollama'
+                ? `<div class="zc-field">
+                    <label for="zc-ollama-port">Ollama Port (default 11434)</label>
+                    <input id="zc-ollama-port" class="zc-input zc-mono" type="text" value="${escapeHtml(formState.ollamaPort)}" placeholder="11434" />
+                  </div>`
+                : ''
+            }
+          </div>
+
+          <div class="zc-grid-2">
+            <div class="zc-field">
+              <label for="zc-base-url">3. Base URL</label>
+              <input id="zc-base-url" class="zc-input zc-mono" type="text" value="${escapeHtml(formState.baseUrl)}" placeholder="http://127.0.0.1:11434" />
+            </div>
+            <div class="zc-field">
+              <label for="zc-api-key">API Key (SecretStorage only)</label>
+              <input id="zc-api-key" class="zc-input zc-mono" type="password" value="${escapeHtml(formState.apiKey)}" placeholder="Optional for local; blank keeps saved" autocomplete="off" />
+            </div>
+          </div>
+
+          <div class="zc-grid-2">
+            <div class="zc-field">
+              <label for="zc-model-id">
+                <span>Model ID (any arbitrary / uncensored ID)</span>
+                <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-discover-btn">↻ Discover</button>
+              </label>
+              <input id="zc-model-id" class="zc-input zc-mono" type="text" value="${escapeHtml(formState.modelId)}" placeholder="e.g. qwen3:8b or custom-model" />
+            </div>
+            ${discoveredHtml}
+          </div>
+
+          <details>
+            <summary style="cursor:pointer;font-weight:600;font-size:12px;color:var(--zc-muted)">Capabilities, Budgets &amp; LAN Overrides</summary>
+            <div class="zc-field-stack" style="padding-top:10px">
+              <div>
+                <label class="zc-checkbox"><input id="zc-cap-tools" type="checkbox" ${formState.nativeTools ? 'checked' : ''} /> Supports native tool calling (auto-falls back if unsupported)</label>
+                <label class="zc-checkbox"><input id="zc-cap-stream" type="checkbox" ${formState.streaming ? 'checked' : ''} /> Enable streaming</label>
+                <label class="zc-checkbox"><input id="zc-cap-lan" type="checkbox" ${formState.allowLan ? 'checked' : ''} /> Explicitly allow private LAN host (when Local-Only is off)</label>
+              </div>
+              <div class="zc-grid-2">
+                <div class="zc-field">
+                  <label for="zc-ctx-win">Context Window Tokens (blank = unlimited)</label>
+                  <input id="zc-ctx-win" class="zc-input zc-mono" type="number" value="${escapeHtml(formState.contextWindowTokens)}" placeholder="e.g. 16384 or blank" />
+                </div>
+                <div class="zc-field">
+                  <label for="zc-resp-budget">Response Max Tokens (optional)</label>
+                  <input id="zc-resp-budget" class="zc-input zc-mono" type="number" value="${escapeHtml(formState.responseBudgetTokens)}" placeholder="optional" />
+                </div>
+              </div>
+              <div class="zc-grid-2">
+                <div class="zc-field">
+                  <label for="zc-timeout">Request Timeout (ms)</label>
+                  <input id="zc-timeout" class="zc-input zc-mono" type="number" value="${escapeHtml(formState.requestTimeoutMs)}" />
+                </div>
+                <div class="zc-grid-2">
+                  <div class="zc-field">
+                    <label for="zc-temp">Temperature</label>
+                    <input id="zc-temp" class="zc-input zc-mono" type="number" step="0.1" value="${escapeHtml(formState.temperature)}" placeholder="default" />
+                  </div>
+                  <div class="zc-field">
+                    <label for="zc-top-p">Top P</label>
+                    <input id="zc-top-p" class="zc-input zc-mono" type="number" step="0.05" value="${escapeHtml(formState.topP)}" placeholder="default" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        ${testResultHtml}
+      </div>
+    </div>
+
+    <div class="zc-form-footer">
+      <div class="zc-form-footer-inner">
+        <div class="zc-row">
+          <button type="button" class="zc-btn zc-btn-sec" id="zc-test-conn" ${isTestingConnection ? 'disabled' : ''}>${
             isTestingConnection ? 'Testing…' : '4. Test Connection'
           }</button>
           <button type="button" class="zc-btn" id="zc-save-profile">5. Save Profile &amp; Open Chat</button>
         </div>
-        ${testResultHtml}
+        ${connStatusPillHtml}
       </div>
     </div>
   `;
@@ -754,15 +786,15 @@ function renderChatView(): string {
           })
           .join('');
 
-  // Live streaming draft bubble
+  // Live streaming draft bubble (updated in-place without full DOM rebuilds)
   const streamingIds = Object.keys(streamingTextById);
   const streamingBubbleHtml =
     state.isStreaming && streamingIds.length > 0
       ? streamingIds
           .map(
             (id) => `<article class="zc-msg zc-msg-assistant" aria-live="polite">
-              <div class="zc-msg-header"><span>Z Code (streaming…)</span></div>
-              <div class="zc-msg-body">${renderMarkdown(streamingTextById[id])}</div>
+              <div class="zc-msg-header"><span style="display:inline-flex;align-items:center"><span class="zc-avatar zc-avatar-asst">Z</span>Z Code (streaming…)</span></div>
+              <div class="zc-msg-body" id="zc-stream-body-${escapeHtml(id)}">${renderMarkdown(streamingTextById[id])}</div>
             </article>`
           )
           .join('')
@@ -822,74 +854,76 @@ function renderChatView(): string {
 
   return `
     <header class="zc-header">
-      <div class="zc-row-between">
-        <div class="zc-brand">
-          <span class="zc-logo">Z</span>
-          <span class="zc-title">Z Code</span>
-          ${repoCountBadge}
+      <div class="zc-header-inner">
+        <div class="zc-row-between zc-nowrap">
+          <div class="zc-brand">
+            <span class="zc-logo">Z</span>
+            <span class="zc-title">Z Code</span>
+            ${repoCountBadge}
+          </div>
+          <div class="zc-row zc-nowrap" style="gap:3px">
+            <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-toggle-history" title="Conversation history">History</button>
+            <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-toggle-context" title="Context inspector">Context</button>
+            <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-open-profiles" title="Configure providers">Providers</button>
+            <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-new-chat" title="New conversation">+ New</button>
+          </div>
         </div>
-        <div class="zc-row" style="gap:3px">
-          <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-toggle-history" title="Conversation history">History</button>
-          <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-toggle-context" title="Context inspector">Context</button>
-          <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-open-profiles" title="Configure providers">Providers</button>
-          <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-new-chat" title="New conversation">+ New</button>
+
+        <div class="zc-model-strip">
+          <select id="zc-profile-select" class="zc-select zc-select-compact" aria-label="Active provider profile">
+            ${state.profiles
+              .map(
+                (p) =>
+                  `<option value="${escapeHtml(p.id)}" ${p.id === state?.activeProfileId ? 'selected' : ''}>${escapeHtml(
+                    p.name
+                  )}</option>`
+              )
+              .join('')}
+          </select>
+          ${
+            activeProfile
+              ? `<input id="zc-inline-model" list="zc-active-models" class="zc-input zc-model-input zc-mono" value="${escapeHtml(
+                  activeProfile.modelId
+                )}" aria-label="Model ID" title="Pick a discovered model or type any custom/uncensored Model ID and press Enter" />
+                <datalist id="zc-active-models">
+                  ${(state.discoveredModels ?? [])
+                    .map((m) => `<option value="${escapeHtml(m.id)}"></option>`)
+                    .join('')}
+                </datalist>
+                <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-refresh-models" title="Discover installed/available models from active provider">↻</button>`
+              : ''
+          }
         </div>
-      </div>
 
-      <div class="zc-model-strip">
-        <select id="zc-profile-select" class="zc-select zc-select-compact" aria-label="Active provider profile">
-          ${state.profiles
-            .map(
-              (p) =>
-                `<option value="${escapeHtml(p.id)}" ${p.id === state?.activeProfileId ? 'selected' : ''}>${escapeHtml(
-                  p.name
-                )}</option>`
-            )
-            .join('')}
-        </select>
-        ${
-          activeProfile
-            ? `<input id="zc-inline-model" list="zc-active-models" class="zc-input zc-model-input" value="${escapeHtml(
-                activeProfile.modelId
-              )}" aria-label="Model ID" title="Pick a discovered model or type any custom/uncensored Model ID and press Enter" />
-              <datalist id="zc-active-models">
-                ${(state.discoveredModels ?? [])
-                  .map((m) => `<option value="${escapeHtml(m.id)}"></option>`)
-                  .join('')}
-              </datalist>
-              <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-refresh-models" title="Discover installed/available models from active provider">↻</button>`
-            : ''
-        }
-      </div>
-
-      <div class="zc-row-between">
-        <span class="zc-pill" title="Active destination host">→ ${escapeHtml(
-          state.activeDestinationHost ?? 'none'
-        )}</span>
-        <button type="button" id="zc-local-only-btn" class="zc-pill ${
-          state.localOnly ? 'zc-pill-local' : ''
-        }" aria-pressed="${state.localOnly}" title="Toggle enforced local-only transport mode">
-          <span class="zc-light ${state.localOnly ? 'zc-light-ok' : 'zc-light-off'}" aria-hidden="true"></span>
-          ${state.localOnly ? 'Local-Only' : 'Remote OK'}
-        </button>
-      </div>
-
-      <div class="zc-row-between">
-        <div class="zc-mode-bar" style="flex:1" role="radiogroup" aria-label="Agent Mode">
-          ${(['ask', 'plan', 'agent'] as AgentMode[])
-            .map(
-              (m) =>
-                `<button type="button" class="zc-mode-btn ${conv.mode === m ? 'active' : ''}" data-set-mode="${m}">${
-                  m.charAt(0).toUpperCase() + m.slice(1)
-                }</button>`
-            )
-            .join('')}
+        <div class="zc-row-between">
+          <span class="zc-pill zc-mono" title="Active destination host">→ ${escapeHtml(
+            state.activeDestinationHost ?? 'none'
+          )}</span>
+          <button type="button" id="zc-local-only-btn" class="zc-pill ${
+            state.localOnly ? 'zc-pill-local' : ''
+          }" aria-pressed="${state.localOnly}" title="Toggle enforced local-only transport mode">
+            <span class="zc-light ${state.localOnly ? 'zc-light-ok' : 'zc-light-off'}" aria-hidden="true"></span>
+            ${state.localOnly ? 'Local-Only' : 'Remote OK'}
+          </button>
         </div>
-        ${
-          state.undoCount > 0
-            ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-undo-btn" title="Undo last Z Code edit">Undo (${state.undoCount})</button>`
-            : ''
-        }
+
+        <div class="zc-row-between">
+          <div class="zc-mode-bar" style="flex:1" role="radiogroup" aria-label="Agent Mode">
+            ${(['ask', 'plan', 'agent'] as AgentMode[])
+              .map(
+                (m) =>
+                  `<button type="button" class="zc-mode-btn ${conv.mode === m ? 'active' : ''}" data-set-mode="${m}">${
+                    m.charAt(0).toUpperCase() + m.slice(1)
+                  }</button>`
+              )
+              .join('')}
+          </div>
+          ${
+            state.undoCount > 0
+              ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-undo-btn" title="Undo last Z Code edit">Undo (${state.undoCount})</button>`
+              : ''
+          }
+        </div>
       </div>
     </header>
 
@@ -897,51 +931,55 @@ function renderChatView(): string {
     ${renderDrawer()}
 
     <main class="zc-main" id="zc-thread" role="log" aria-label="Conversation">
-      ${messagesHtml}
-      ${streamingBubbleHtml}
-      ${planBannerHtml}
-      ${pendingApprovalHtml}
-      ${pendingProposalsHtml}
-      ${activitiesHtml}
+      <div class="zc-container">
+        ${messagesHtml}
+        ${streamingBubbleHtml}
+        ${planBannerHtml}
+        ${pendingApprovalHtml}
+        ${pendingProposalsHtml}
+        ${activitiesHtml}
+      </div>
     </main>
 
     ${statusBarHtml}
 
     <footer class="zc-composer">
-      ${
-        conv.attachments.length > 0
-          ? `<div class="zc-attachments">
-              ${conv.attachments
-                .map(
-                  (a) => `<span class="zc-chip ${a.kind === 'prd' ? 'zc-chip-prd' : ''}">${escapeHtml(
-                    a.label
-                  )} (~${a.estimatedTokens}t) <button type="button" aria-label="Remove ${escapeHtml(
-                    a.label
-                  )}" data-remove-att="${escapeHtml(a.id)}">×</button></span>`
-                )
-                .join('')}
-            </div>`
-          : ''
-      }
-      <div class="zc-composer-box">
-        <textarea id="zc-prompt" rows="3" placeholder="Ask about architecture, attach a PRD, or delegate multi-repo edits… (Enter to send)" ${
-          state.isStreaming ? 'disabled' : ''
-        }>${escapeHtml(conv.draft ?? '')}</textarea>
-        <div class="zc-row-between">
-          <div class="zc-row" style="gap:4px">
-            <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-attach="prd" title="Attach PRD or Specification file">+ PRD</button>
-            <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="file" title="Attach file(s)">+ File</button>
-            <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="selection" title="Attach editor selection">+ Sel</button>
-            <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="diagnostics" title="Attach VS Code diagnostics">+ Diags</button>
-            <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="git-diff" title="Attach Git status & diffs">+ Git</button>
-          </div>
-          <div class="zc-row" style="gap:5px">
-            ${
-              !state.isStreaming && conv.messages.some((m) => m.role === 'user')
-                ? `<button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-regen-btn" title="Regenerate last response">↻</button>`
-                : ''
-            }
-            <button type="button" class="zc-btn zc-btn-sm" id="zc-send-btn" ${state.isStreaming ? 'disabled' : ''}>Send</button>
+      <div class="zc-composer-inner">
+        ${
+          conv.attachments.length > 0
+            ? `<div class="zc-attachments">
+                ${conv.attachments
+                  .map(
+                    (a) => `<span class="zc-chip ${a.kind === 'prd' ? 'zc-chip-prd' : ''}">${escapeHtml(
+                      a.label
+                    )} (~${a.estimatedTokens}t) <button type="button" aria-label="Remove ${escapeHtml(
+                      a.label
+                    )}" data-remove-att="${escapeHtml(a.id)}">×</button></span>`
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
+        <div class="zc-composer-box">
+          <textarea id="zc-prompt" rows="3" placeholder="Ask about architecture, attach a PRD, or delegate multi-repo edits… (Enter to send)" ${
+            state.isStreaming ? 'disabled' : ''
+          }>${escapeHtml(conv.draft ?? '')}</textarea>
+          <div class="zc-row-between">
+            <div class="zc-row" style="gap:4px">
+              <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-attach="prd" title="Attach PRD or Specification file">+ PRD</button>
+              <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="file" title="Attach file(s)">+ File</button>
+              <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="selection" title="Attach editor selection">+ Sel</button>
+              <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="diagnostics" title="Attach VS Code diagnostics">+ Diags</button>
+              <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="git-diff" title="Attach Git status & diffs">+ Git</button>
+            </div>
+            <div class="zc-row" style="gap:5px">
+              ${
+                !state.isStreaming && conv.messages.some((m) => m.role === 'user')
+                  ? `<button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-regen-btn" title="Regenerate last response">↻</button>`
+                  : ''
+              }
+              <button type="button" class="zc-btn zc-btn-sm" id="zc-send-btn" ${state.isStreaming ? 'disabled' : ''}>Send</button>
+            </div>
           </div>
         </div>
       </div>
@@ -989,7 +1027,12 @@ function manageElapsedTimer(): void {
       const connEl = document.getElementById('zc-conn-testing-label');
       if (connEl && isTestingConnection && connTestStartedAt) {
         const secs = ((Date.now() - connTestStartedAt) / 1000).toFixed(1);
-        connEl.textContent = `Testing connection to ${formState.baseUrl} (${formState.modelId || 'default'})… (${secs}s)`;
+        connEl.textContent = `Testing ${formState.modelId || 'model'} @ ${formState.baseUrl}… (${secs}s)`;
+      }
+      const connPillText = document.getElementById('zc-conn-pill-text');
+      if (connPillText && isTestingConnection && connTestStartedAt) {
+        const secs = ((Date.now() - connTestStartedAt) / 1000).toFixed(1);
+        connPillText.textContent = `Testing… ${secs}s`;
       }
     }, 250);
   }
@@ -1363,8 +1406,22 @@ window.addEventListener('message', (event: MessageEvent<HostToWebviewMessage>) =
     }
     render();
   } else if (msg.type === 'streamDelta') {
+    const isNewBubble = !(msg.messageId in streamingTextById);
     streamingTextById[msg.messageId] = msg.fullText;
-    render();
+    // Fast-path in-place DOM update avoids destroying/rebuilding the entire sidebar on every token
+    const liveEl = document.getElementById(`zc-stream-body-${msg.messageId}`);
+    if (!isNewBubble && liveEl && activeView === 'chat') {
+      const thread = document.getElementById('zc-thread');
+      const nearBottom = thread
+        ? thread.scrollHeight - thread.scrollTop - thread.clientHeight < 90
+        : true;
+      liveEl.innerHTML = renderMarkdown(msg.fullText);
+      if (thread && nearBottom) {
+        thread.scrollTop = thread.scrollHeight;
+      }
+    } else {
+      render();
+    }
   } else if (msg.type === 'connectionTestResult') {
     isTestingConnection = false;
     connTestStartedAt = null;
@@ -1377,14 +1434,18 @@ window.addEventListener('message', (event: MessageEvent<HostToWebviewMessage>) =
   } else if (msg.type === 'modelsDiscovered') {
     discoveredModels = msg.models;
     discoveryError = msg.error ?? null;
-    // If existing models were found and the current input is empty or an un-installed placeholder, select the first discovered model
+    // Prefer local chat/coding models over :cloud or embedding models when auto-filling a placeholder
     if (
       discoveredModels.length > 0 &&
       (!formState.modelId.trim() ||
         ((formState.modelId === 'qwen2.5-coder:7b' || formState.modelId === 'local-model') &&
           !discoveredModels.some((m) => m.id === formState.modelId)))
     ) {
-      formState.modelId = discoveredModels[0].id;
+      const preferred =
+        discoveredModels.find(
+          (m) => !m.id.toLowerCase().includes(':cloud') && !m.id.toLowerCase().includes('embedding')
+        ) ?? discoveredModels[0];
+      formState.modelId = preferred.id;
     }
     render();
   } else if (msg.type === 'openView') {
