@@ -1,0 +1,431 @@
+:root {
+  --zc-radius: 6px;
+  --zc-border: var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  --zc-bg: var(--vscode-sideBar-background);
+  --zc-card: var(--vscode-editor-background);
+  --zc-fg: var(--vscode-foreground);
+  --zc-muted: var(--vscode-descriptionForeground);
+  --zc-accent: var(--vscode-button-background);
+  --zc-accent-fg: var(--vscode-button-foreground);
+  --zc-accent-hover: var(--vscode-button-hoverBackground);
+  --zc-sec-bg: var(--vscode-button-secondaryBackground);
+  --zc-sec-fg: var(--vscode-button-secondaryForeground);
+  --zc-input-bg: var(--vscode-input-background);
+  --zc-input-fg: var(--vscode-input-foreground);
+  --zc-input-border: var(--vscode-input-border, var(--zc-border));
+  --zc-focus: var(--vscode-focusBorder);
+  --zc-error: var(--vscode-errorForeground, #f48771);
+  --zc-warn: var(--vscode-editorWarning-foreground, #cca700);
+  --zc-info: var(--vscode-editorInfo-foreground, #3794ff);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--zc-bg);
+  color: var(--zc-fg);
+  font-family: var(--vscode-font-family, system-ui, sans-serif);
+  font-size: var(--vscode-font-size, 13px);
+  line-height: 1.45;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
+button, input, select, textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--zc-focus);
+  outline-offset: 1px;
+}
+
+.zc-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--zc-border);
+  background: var(--zc-bg);
+  flex-shrink: 0;
+}
+
+.zc-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.zc-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.zc-title {
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: 0.01em;
+}
+
+.zc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--zc-border);
+  font-size: 11px;
+  background: var(--zc-card);
+  color: var(--zc-muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zc-pill-local {
+  border-color: var(--zc-info);
+  color: var(--zc-fg);
+  font-weight: 600;
+}
+
+.zc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: var(--zc-accent);
+  color: var(--zc-accent-fg);
+  cursor: pointer;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.zc-btn:hover:not(:disabled) {
+  background: var(--zc-accent-hover);
+}
+
+.zc-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.zc-btn-sec {
+  background: var(--zc-sec-bg);
+  color: var(--zc-sec-fg);
+  border-color: var(--zc-border);
+}
+
+.zc-btn-sec:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.zc-btn-danger {
+  background: transparent;
+  color: var(--zc-error);
+  border-color: var(--zc-error);
+}
+
+.zc-btn-sm {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+.zc-input, .zc-select, .zc-textarea {
+  background: var(--zc-input-bg);
+  color: var(--zc-input-fg);
+  border: 1px solid var(--zc-input-border);
+  border-radius: 4px;
+  padding: 5px 7px;
+  width: 100%;
+}
+
+.zc-select-compact {
+  padding: 3px 6px;
+  font-size: 12px;
+  width: auto;
+  max-width: 165px;
+}
+
+.zc-mode-bar {
+  display: flex;
+  border: 1px solid var(--zc-border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.zc-mode-btn {
+  flex: 1;
+  background: transparent;
+  border: none;
+  padding: 4px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  color: var(--zc-muted);
+  border-right: 1px solid var(--zc-border);
+}
+
+.zc-mode-btn:last-child {
+  border-right: none;
+}
+
+.zc-mode-btn.active {
+  background: var(--zc-accent);
+  color: var(--zc-accent-fg);
+  font-weight: 600;
+}
+
+.zc-banner {
+  padding: 7px 10px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--zc-border);
+  background: var(--zc-card);
+  flex-shrink: 0;
+}
+
+.zc-banner-warn {
+  border-left: 3px solid var(--zc-warn);
+}
+
+.zc-banner-error {
+  border-left: 3px solid var(--zc-error);
+  color: var(--zc-error);
+}
+
+.zc-banner-info {
+  border-left: 3px solid var(--zc-info);
+}
+
+.zc-main {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.zc-card {
+  background: var(--zc-card);
+  border: 1px solid var(--zc-border);
+  border-radius: var(--zc-radius);
+  padding: 10px;
+}
+
+.zc-msg {
+  border: 1px solid var(--zc-border);
+  border-radius: var(--zc-radius);
+  padding: 8px 10px;
+  background: var(--zc-card);
+  word-break: break-word;
+}
+
+.zc-msg-user {
+  border-left: 3px solid var(--zc-info);
+}
+
+.zc-msg-assistant {
+  border-left: 3px solid var(--zc-accent);
+}
+
+.zc-msg-tool {
+  font-size: 12px;
+  opacity: 0.9;
+  border-left: 3px solid var(--zc-muted);
+}
+
+.zc-msg-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+  font-size: 11px;
+  color: var(--zc-muted);
+}
+
+.zc-msg-body p {
+  margin: 0 0 6px;
+}
+
+.zc-msg-body p:last-child {
+  margin-bottom: 0;
+}
+
+.zc-msg-body ul, .zc-msg-body ol {
+  margin: 4px 0 6px 18px;
+  padding: 0;
+}
+
+.zc-msg-body code {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.92em;
+  background: rgba(128, 128, 128, 0.16);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.zc-code-wrap {
+  margin: 6px 0;
+  border: 1px solid var(--zc-border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.zc-code-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 3px 8px;
+  font-size: 11px;
+  color: var(--zc-muted);
+  background: rgba(128, 128, 128, 0.12);
+  border-bottom: 1px solid var(--zc-border);
+}
+
+.zc-code-wrap pre {
+  margin: 0;
+  padding: 8px;
+  overflow-x: auto;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.zc-code-wrap pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.zc-activity {
+  border: 1px solid var(--zc-border);
+  border-radius: var(--zc-radius);
+  padding: 8px 10px;
+  background: var(--zc-card);
+  font-size: 12px;
+}
+
+.zc-diff {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  white-space: pre-wrap;
+  background: rgba(128, 128, 128, 0.08);
+  border: 1px solid var(--zc-border);
+  border-radius: 4px;
+  padding: 6px;
+  max-height: 200px;
+  overflow: auto;
+  margin-top: 6px;
+}
+
+.zc-composer {
+  border-top: 1px solid var(--zc-border);
+  padding: 8px 10px;
+  background: var(--zc-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.zc-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.zc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--zc-border);
+  background: var(--zc-card);
+  font-size: 11px;
+}
+
+.zc-chip button {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--zc-muted);
+  padding: 0 2px;
+}
+
+.zc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 9px;
+}
+
+.zc-field label {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.zc-help {
+  font-size: 11px;
+  color: var(--zc-muted);
+}
+
+.zc-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.zc-drawer {
+  border-bottom: 1px solid var(--zc-border);
+  background: var(--zc-card);
+  padding: 10px;
+  max-height: 42vh;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+
+.zc-empty {
+  text-align: center;
+  color: var(--zc-muted);
+  padding: 24px 12px;
+}
+
+.zc-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--zc-card);
+  border-top: 1px solid var(--zc-border);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+@media (forced-colors: active) {
+  .zc-card, .zc-msg, .zc-activity, .zc-pill, .zc-btn {
+    border: 1px solid CanvasText;
+  }
+}

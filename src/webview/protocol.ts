@@ -1,0 +1,223 @@
+import {
+  AgentMode,
+  ConnectionTestResult,
+  ContextInspection,
+  Conversation,
+  EditProposal,
+  ModelInfo,
+  ProtocolFamily,
+  ProviderCapabilities,
+  ProviderProfile,
+  SamplingSettings,
+  ToolActivityItem,
+} from '../types';
+import { ProviderPreset } from '../providers/registry';
+
+export interface SaveProfilePayload {
+  id?: string;
+  name: string;
+  kind: 'local' | 'remote';
+  protocol: ProtocolFamily;
+  baseUrl: string;
+  modelId: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  allowLan?: boolean;
+  capabilities?: Partial<ProviderCapabilities>;
+  capabilityOverrides?: Partial<ProviderCapabilities>;
+  contextWindowTokens?: number;
+  responseBudgetTokens?: number;
+  requestTimeoutMs?: number;
+  sampling?: SamplingSettings;
+  customHeaders?: Record<string, string>;
+  sensitiveHeaders?: Record<string, string>;
+  completeSetup?: boolean;
+}
+
+export type WebviewToHostMessage =
+  | { type: 'ready' }
+  | { type: 'sendMessage'; text: string }
+  | { type: 'saveDraft'; text: string }
+  | { type: 'stopGeneration' }
+  | { type: 'regenerate' }
+  | { type: 'setMode'; mode: AgentMode }
+  | { type: 'approvePlan'; editedPlan?: string }
+  | { type: 'toggleLocalOnly'; enabled: boolean }
+  | { type: 'selectProfile'; profileId: string }
+  | { type: 'updateModelId'; profileId: string; modelId: string }
+  | { type: 'saveProfile'; payload: SaveProfilePayload }
+  | { type: 'deleteProfile'; profileId: string }
+  | { type: 'testConnection'; payload: SaveProfilePayload }
+  | { type: 'discoverModels'; payload: SaveProfilePayload }
+  | { type: 'refreshActiveModels' }
+  | { type: 'newConversation' }
+  | { type: 'selectConversation'; conversationId: string }
+  | { type: 'renameConversation'; conversationId: string; title: string }
+  | { type: 'deleteConversation'; conversationId: string }
+  | { type: 'exportConversation'; conversationId: string }
+  | { type: 'attachContext'; kind: 'file' | 'selection' | 'diagnostics' | 'git-diff' }
+  | { type: 'removeAttachment'; attachmentId: string }
+  | { type: 'approveTool'; approvalId: string; approved: boolean }
+  | { type: 'openDiff'; proposalId: string }
+  | { type: 'acceptProposal'; proposalId: string }
+  | { type: 'rejectProposal'; proposalId: string }
+  | { type: 'undoLastEdit' }
+  | { type: 'openSettingsView'; open: boolean };
+
+export interface PendingApprovalUI {
+  approvalId: string;
+  toolName: string;
+  category: 'read' | 'write' | 'command';
+  summary: string;
+  affectedPaths: string[];
+  proposalId?: string;
+  diffText?: string;
+  commandDetails?: {
+    command: string;
+    shell: string;
+    cwd: string;
+    localOnlyNetworkNote: string;
+  };
+}
+
+export interface SidebarStateSnapshot {
+  setupRequired: boolean;
+  presets: ProviderPreset[];
+  profiles: ProviderProfile[];
+  activeProfileId?: string;
+  activeDestinationHost?: string;
+  discoveredModels: ModelInfo[];
+  providerSwitchNotice?: {
+    fromHost: string;
+    toHost: string;
+    toProfileName: string;
+    toModelId: string;
+  };
+  localOnly: boolean;
+  allowLanServers: boolean;
+  workspaceTrusted: boolean;
+  workspaceNames: string[];
+  conversation: Conversation;
+  conversations: Array<{ id: string; title: string; updatedAt: number; mode: AgentMode; messageCount: number }>;
+  pendingProposals: EditProposal[];
+  pendingApproval?: PendingApprovalUI;
+  contextInspection?: ContextInspection;
+  isStreaming: boolean;
+  statusText?: string;
+  streamStartedAt?: number;
+  undoCount: number;
+  lastNotice?: { level: 'info' | 'warning' | 'error'; text: string };
+}
+
+export type HostToWebviewMessage =
+  | { type: 'state'; state: SidebarStateSnapshot }
+  | { type: 'streamDelta'; messageId: string; delta: string; fullText: string }
+  | { type: 'activityUpdate'; activity: ToolActivityItem }
+  | { type: 'connectionTestResult'; result: ConnectionTestResult }
+  | { type: 'modelsDiscovered'; models: ModelInfo[]; error?: string }
+  | { type: 'openView'; view: 'chat' | 'setup' | 'profiles' };
+
+const ALLOWED_TYPES = new Set<WebviewToHostMessage['type']>([
+  'ready',
+  'sendMessage',
+  'saveDraft',
+  'stopGeneration',
+  'regenerate',
+  'setMode',
+  'approvePlan',
+  'toggleLocalOnly',
+  'selectProfile',
+  'updateModelId',
+  'saveProfile',
+  'deleteProfile',
+  'testConnection',
+  'discoverModels',
+  'refreshActiveModels',
+  'newConversation',
+  'selectConversation',
+  'renameConversation',
+  'deleteConversation',
+  'exportConversation',
+  'attachContext',
+  'removeAttachment',
+  'approveTool',
+  'openDiff',
+  'acceptProposal',
+  'rejectProposal',
+  'undoLastEdit',
+  'openSettingsView',
+]);
+
+/**
+ * Strictly validates incoming messages from the webview before the extension host acts on them.
+ */
+export function validateWebviewMessage(raw: unknown): WebviewToHostMessage | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const msg = raw as Record<string, unknown>;
+  if (typeof msg.type !== 'string' || !ALLOWED_TYPES.has(msg.type as WebviewToHostMessage['type'])) {
+    return undefined;
+  }
+
+  switch (msg.type) {
+    case 'ready':
+    case 'stopGeneration':
+    case 'regenerate':
+    case 'newConversation':
+    case 'undoLastEdit':
+    case 'refreshActiveModels':
+      return { type: msg.type };
+    case 'sendMessage':
+    case 'saveDraft':
+      if (typeof msg.text !== 'string') return undefined;
+      return { type: msg.type, text: msg.text };
+    case 'setMode':
+      if (msg.mode !== 'ask' && msg.mode !== 'plan' && msg.mode !== 'agent') return undefined;
+      return { type: 'setMode', mode: msg.mode };
+    case 'approvePlan':
+      return { type: 'approvePlan', editedPlan: typeof msg.editedPlan === 'string' ? msg.editedPlan : undefined };
+    case 'toggleLocalOnly':
+      if (typeof msg.enabled !== 'boolean') return undefined;
+      return { type: 'toggleLocalOnly', enabled: msg.enabled };
+    case 'selectProfile':
+    case 'deleteProfile':
+      if (typeof msg.profileId !== 'string') return undefined;
+      return { type: msg.type, profileId: msg.profileId };
+    case 'updateModelId':
+      if (typeof msg.profileId !== 'string' || typeof msg.modelId !== 'string') return undefined;
+      return { type: 'updateModelId', profileId: msg.profileId, modelId: msg.modelId };
+    case 'saveProfile':
+    case 'testConnection':
+    case 'discoverModels':
+      if (!msg.payload || typeof msg.payload !== 'object') return undefined;
+      return { type: msg.type, payload: msg.payload as SaveProfilePayload };
+    case 'selectConversation':
+    case 'deleteConversation':
+    case 'exportConversation':
+      if (typeof msg.conversationId !== 'string') return undefined;
+      return { type: msg.type, conversationId: msg.conversationId };
+    case 'renameConversation':
+      if (typeof msg.conversationId !== 'string' || typeof msg.title !== 'string') return undefined;
+      return { type: 'renameConversation', conversationId: msg.conversationId, title: msg.title };
+    case 'attachContext':
+      if (!['file', 'selection', 'diagnostics', 'git-diff'].includes(String(msg.kind))) return undefined;
+      return { type: 'attachContext', kind: msg.kind as 'file' | 'selection' | 'diagnostics' | 'git-diff' };
+    case 'removeAttachment':
+      if (typeof msg.attachmentId !== 'string') return undefined;
+      return { type: 'removeAttachment', attachmentId: msg.attachmentId };
+    case 'approveTool':
+      if (typeof msg.approvalId !== 'string' || typeof msg.approved !== 'boolean') return undefined;
+      return { type: 'approveTool', approvalId: msg.approvalId, approved: msg.approved };
+    case 'openDiff':
+    case 'acceptProposal':
+    case 'rejectProposal':
+      if (typeof msg.proposalId !== 'string') return undefined;
+      return { type: msg.type, proposalId: msg.proposalId };
+    case 'openSettingsView':
+      if (typeof msg.open !== 'boolean') return undefined;
+      return { type: 'openSettingsView', open: msg.open };
+    default:
+      return undefined;
+  }
+}

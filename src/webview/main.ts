@@ -1,0 +1,1255 @@
+import {
+  AgentMode,
+  ConnectionTestResult,
+  ModelInfo,
+  ProtocolFamily,
+  ProviderProfile,
+} from '../types';
+import {
+  HostToWebviewMessage,
+  SaveProfilePayload,
+  SidebarStateSnapshot,
+  WebviewToHostMessage,
+} from './protocol';
+
+interface VSCodeApi {
+  postMessage(message: WebviewToHostMessage): void;
+  getState(): unknown;
+  setState(state: unknown): void;
+}
+
+declare function acquireVsCodeApi(): VSCodeApi;
+
+const vscode = acquireVsCodeApi();
+
+type ActiveView = 'chat' | 'setup' | 'profiles';
+type ActiveDrawer = 'none' | 'history' | 'context';
+
+let state: SidebarStateSnapshot | null = null;
+let activeView: ActiveView = 'chat';
+let activeDrawer: ActiveDrawer = 'none';
+let streamingTextById: Record<string, string> = {};
+let lastConnTest: ConnectionTestResult | null = null;
+let discoveredModels: ModelInfo[] = [];
+let discoveryError: string | null = null;
+let elapsedTimer: number | null = null;
+
+// Setup / profile editor form state
+let formState: {
+  editingId?: string;
+  stepKind: 'local' | 'remote';
+  presetId: string;
+  name: string;
+  protocol: ProtocolFamily;
+  baseUrl: string;
+  ollamaPort: string;
+  modelId: string;
+  apiKey: string;
+  allowLan: boolean;
+  nativeTools: boolean;
+  streaming: boolean;
+  modelDiscovery: boolean;
+  contextWindowTokens: string;
+  responseBudgetTokens: string;
+  requestTimeoutMs: string;
+  temperature: string;
+  topP: string;
+} = {
+  stepKind: 'local',
+  presetId: 'ollama-local',
+  name: 'Ollama (Local)',
+  protocol: 'ollama',
+  baseUrl: 'http://127.0.0.1:11434',
+  ollamaPort: '11434',
+  modelId: 'qwen2.5-coder:7b',
+  apiKey: '',
+  allowLan: false,
+  nativeTools: true,
+  streaming: true,
+  modelDiscovery: true,
+  contextWindowTokens: '',
+  responseBudgetTokens: '',
+  requestTimeoutMs: '120000',
+  temperature: '',
+  topP: '',
+};
+
+function post(msg: WebviewToHostMessage): void {
+  vscode.postMessage(msg);
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Safe minimal Markdown renderer (HTML-escaped first, supports fenced code blocks with Copy button,
+ * inline code, bold, lists, headings).
+ */
+function renderMarkdown(md: string): string {
+  if (!md) return '';
+  const codeBlocks: string[] = [];
+  const placeholder = (idx: number) => `@@ZCODE_BLOCK_${idx}@@`;
+
+  const withPlaceholders = md.replace(/```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g, (_m, lang, code) => {
+    const idx = codeBlocks.length;
+    const safeLang = escapeHtml(lang || 'text');
+    const safeCode = escapeHtml(code.replace(/\r?\n$/, ''));
+    codeBlocks.push(
+      `<div class="zc-code-wrap"><div class="zc-code-head"><span>${safeLang}</span><button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-copy-code="${idx}">Copy</button></div><pre><code data-code-idx="${idx}">${safeCode}</code></pre></div>`
+    );
+    return placeholder(idx);
+  });
+
+  const escaped = escapeHtml(withPlaceholders);
+  const lines = escaped.split(/\r?\n/);
+  const htmlParts: string[] = [];
+  let inList = false;
+
+  const formatInline = (text: string) =>
+    text
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^@@ZCODE_BLOCK_\d+@@$/.test(trimmed)) {
+      if (inList) {
+        htmlParts.push('</ul>');
+        inList = false;
+      }
+      htmlParts.push(trimmed);
+      continue;
+    }
+    if (/^[-*]\s+/.test(trimmed)) {
+      if (!inList) {
+        htmlParts.push('<ul>');
+        inList = true;
+      }
+      htmlParts.push(`<li>${formatInline(trimmed.replace(/^[-*]\s+/, ''))}</li>`);
+      continue;
+    }
+    if (inList) {
+      htmlParts.push('</ul>');
+      inList = false;
+    }
+    if (/^###\s+/.test(trimmed)) {
+      htmlParts.push(`<h4>${formatInline(trimmed.replace(/^###\s+/, ''))}</h4>`);
+    } else if (/^##\s+/.test(trimmed)) {
+      htmlParts.push(`<h3>${formatInline(trimmed.replace(/^##\s+/, ''))}</h3>`);
+    } else if (/^#\s+/.test(trimmed)) {
+      htmlParts.push(`<h2>${formatInline(trimmed.replace(/^#\s+/, ''))}</h2>`);
+    } else if (trimmed.length > 0) {
+      htmlParts.push(`<p>${formatInline(line)}</p>`);
+    }
+  }
+  if (inList) htmlParts.push('</ul>');
+
+  let out = htmlParts.join('');
+  codeBlocks.forEach((block, idx) => {
+    out = out.replace(placeholder(idx), block);
+  });
+  return out;
+}
+
+function loadPresetIntoForm(presetId: string): void {
+  const preset = state?.presets.find((p) => p.id === presetId);
+  if (!preset) return;
+  formState.presetId = preset.id;
+  formState.stepKind = preset.kind;
+  formState.name = preset.label;
+  formState.protocol = preset.protocol;
+  formState.baseUrl = preset.defaultBaseUrl;
+  formState.ollamaPort = preset.protocol === 'ollama' ? '11434' : '';
+  formState.modelId = preset.defaultModelId;
+  formState.nativeTools = preset.defaultCapabilities.nativeTools;
+  formState.streaming = preset.defaultCapabilities.streaming;
+  formState.modelDiscovery = preset.defaultCapabilities.modelDiscovery;
+  formState.contextWindowTokens = preset.defaultCapabilities.contextWindow
+    ? String(preset.defaultCapabilities.contextWindow)
+    : '';
+  lastConnTest = null;
+  discoveredModels = [];
+  discoveryError = null;
+}
+
+function loadProfileIntoForm(profile: ProviderProfile): void {
+  let port = '';
+  try {
+    const u = new URL(profile.baseUrl);
+    port = u.port;
+  } catch {
+    port = '';
+  }
+  formState = {
+    editingId: profile.id,
+    stepKind: profile.kind,
+    presetId: 'custom-endpoint',
+    name: profile.name,
+    protocol: profile.protocol,
+    baseUrl: profile.baseUrl,
+    ollamaPort: port,
+    modelId: profile.modelId,
+    apiKey: '',
+    allowLan: Boolean(profile.allowLan),
+    nativeTools: profile.capabilityOverrides?.nativeTools ?? profile.capabilities.nativeTools,
+    streaming: profile.capabilityOverrides?.streaming ?? profile.capabilities.streaming,
+    modelDiscovery: profile.capabilityOverrides?.modelDiscovery ?? profile.capabilities.modelDiscovery,
+    contextWindowTokens: profile.contextWindowTokens ? String(profile.contextWindowTokens) : '',
+    responseBudgetTokens: profile.responseBudgetTokens ? String(profile.responseBudgetTokens) : '',
+    requestTimeoutMs: String(profile.requestTimeoutMs ?? 120000),
+    temperature: profile.sampling?.temperature !== undefined ? String(profile.sampling.temperature) : '',
+    topP: profile.sampling?.topP !== undefined ? String(profile.sampling.topP) : '',
+  };
+  lastConnTest = null;
+  discoveredModels = [];
+  discoveryError = null;
+}
+
+function buildFormPayload(completeSetup = false): SaveProfilePayload {
+  const numOrUndef = (v: string) => {
+    const n = Number(v.trim());
+    return v.trim() !== '' && Number.isFinite(n) ? n : undefined;
+  };
+  return {
+    id: formState.editingId,
+    name: formState.name,
+    kind: formState.stepKind,
+    protocol: formState.protocol,
+    baseUrl: formState.baseUrl,
+    modelId: formState.modelId,
+    apiKey: formState.apiKey || undefined,
+    allowLan: formState.allowLan,
+    capabilities: {
+      nativeTools: formState.nativeTools,
+      streaming: formState.streaming,
+      modelDiscovery: formState.modelDiscovery,
+      contextWindow: numOrUndef(formState.contextWindowTokens),
+    },
+    capabilityOverrides: {
+      nativeTools: formState.nativeTools,
+      streaming: formState.streaming,
+      modelDiscovery: formState.modelDiscovery,
+      contextWindow: numOrUndef(formState.contextWindowTokens),
+    },
+    contextWindowTokens: numOrUndef(formState.contextWindowTokens),
+    responseBudgetTokens: numOrUndef(formState.responseBudgetTokens),
+    requestTimeoutMs: numOrUndef(formState.requestTimeoutMs) ?? 120000,
+    sampling: {
+      temperature: numOrUndef(formState.temperature),
+      topP: numOrUndef(formState.topP),
+    },
+    completeSetup,
+  };
+}
+
+function renderSetupOrProfiles(isSetup: boolean): string {
+  const presets = (state?.presets ?? []).filter((p) =>
+    isSetup ? p.kind === formState.stepKind || p.id === 'custom-endpoint' : true
+  );
+  const profiles = state?.profiles ?? [];
+
+  const testResultHtml = lastConnTest
+    ? `<div class="zc-card ${lastConnTest.ok ? 'zc-banner-info' : 'zc-banner-error'}" role="status">
+        <div><strong>${lastConnTest.ok ? 'Connection OK' : 'Connection Failed'}</strong> (${lastConnTest.latencyMs} ms)</div>
+        <div class="zc-help">Host: ${escapeHtml(lastConnTest.host)} | Protocol: ${escapeHtml(lastConnTest.protocol)} | Model: ${escapeHtml(lastConnTest.modelId)}</div>
+        <div class="zc-help">Endpoint: ${escapeHtml(lastConnTest.endpointUrl)} (No repository content was sent.)</div>
+        ${lastConnTest.sampleReply ? `<div class="zc-help">Reply: ${escapeHtml(lastConnTest.sampleReply)}</div>` : ''}
+        ${lastConnTest.error ? `<div>Error (${escapeHtml(lastConnTest.error.code)}): ${escapeHtml(lastConnTest.error.message)}</div>` : ''}
+      </div>`
+    : '';
+
+  const discoveredHtml =
+    discoveredModels.length > 0
+      ? `<div class="zc-field">
+          <label for="zc-discovered">Discovered Models (pick or type manually below)</label>
+          <select id="zc-discovered" class="zc-select">
+            <option value="">-- Select discovered model --</option>
+            ${discoveredModels
+              .map(
+                (m) =>
+                  `<option value="${escapeHtml(m.id)}" ${m.id === formState.modelId ? 'selected' : ''}>${escapeHtml(
+                    m.id
+                  )}</option>`
+              )
+              .join('')}
+          </select>
+        </div>`
+      : discoveryError
+      ? `<div class="zc-help">Model discovery unavailable (${escapeHtml(discoveryError)}). Enter any Model ID manually below.</div>`
+      : '';
+
+  const existingProfilesHtml =
+    !isSetup && profiles.length > 0
+      ? `<div class="zc-card">
+          <div class="zc-row-between" style="margin-bottom:6px">
+            <strong>Saved Profiles (${profiles.length})</strong>
+            <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-new-profile">+ New Profile</button>
+          </div>
+          ${profiles
+            .map(
+              (p) => `<div class="zc-row-between" style="padding:4px 0;border-top:1px solid var(--zc-border)">
+                <div style="min-width:0">
+                  <div><strong>${escapeHtml(p.name)}</strong> ${p.id === state?.activeProfileId ? '<span class="zc-pill">Active</span>' : ''}</div>
+                  <div class="zc-help">${escapeHtml(p.protocol)} · ${escapeHtml(p.modelId)} · ${escapeHtml(p.baseUrl)}</div>
+                </div>
+                <div class="zc-row">
+                  <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-edit-profile="${escapeHtml(p.id)}">Edit</button>
+                  <button type="button" class="zc-btn zc-btn-danger zc-btn-sm" data-del-profile="${escapeHtml(p.id)}">Delete</button>
+                </div>
+              </div>`
+            )
+            .join('')}
+        </div>`
+      : '';
+
+  return `
+    <div class="zc-header">
+      <div class="zc-row-between">
+        <span class="zc-title">${isSetup ? 'Welcome to Z Code — Provider Setup' : 'Z Code — Provider Profiles'}</span>
+        ${!isSetup ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-back-chat">Back to Chat</button>` : ''}
+      </div>
+      <div class="zc-help">No account, relay, or token limit. Credentials stay in VS Code SecretStorage.</div>
+    </div>
+    <div class="zc-main">
+      ${existingProfilesHtml}
+      <div class="zc-card">
+        <div class="zc-field">
+          <label>1. Provider Location</label>
+          <div class="zc-mode-bar" role="radiogroup" aria-label="Provider location">
+            <button type="button" class="zc-mode-btn ${formState.stepKind === 'local' ? 'active' : ''}" data-step-kind="local">Local model</button>
+            <button type="button" class="zc-mode-btn ${formState.stepKind === 'remote' ? 'active' : ''}" data-step-kind="remote">Remote provider</button>
+          </div>
+        </div>
+
+        <div class="zc-field">
+          <label for="zc-preset">2. Preset or Custom Endpoint</label>
+          <select id="zc-preset" class="zc-select">
+            ${presets
+              .map(
+                (p) =>
+                  `<option value="${escapeHtml(p.id)}" ${p.id === formState.presetId ? 'selected' : ''}>${escapeHtml(
+                    p.label
+                  )}</option>`
+              )
+              .join('')}
+          </select>
+        </div>
+
+        <div class="zc-field">
+          <label for="zc-prof-name">Profile Name</label>
+          <input id="zc-prof-name" class="zc-input" type="text" value="${escapeHtml(formState.name)}" placeholder="e.g. Local Ollama 11435" />
+        </div>
+
+        <div class="zc-field">
+          <label for="zc-protocol">Protocol Family</label>
+          <select id="zc-protocol" class="zc-select">
+            <option value="ollama" ${formState.protocol === 'ollama' ? 'selected' : ''}>Ollama Native (/api/chat)</option>
+            <option value="openai-compatible" ${formState.protocol === 'openai-compatible' ? 'selected' : ''}>OpenAI-Compatible Chat Completions</option>
+            <option value="anthropic" ${formState.protocol === 'anthropic' ? 'selected' : ''}>Anthropic Messages (/v1/messages)</option>
+            <option value="gemini" ${formState.protocol === 'gemini' ? 'selected' : ''}>Gemini Native (generateContent)</option>
+          </select>
+        </div>
+
+        ${
+          formState.protocol === 'ollama'
+            ? `<div class="zc-field">
+                <label for="zc-ollama-port">Ollama Port (default 11434, e.g. 11435)</label>
+                <input id="zc-ollama-port" class="zc-input" type="text" value="${escapeHtml(formState.ollamaPort)}" placeholder="11434" />
+              </div>`
+            : ''
+        }
+
+        <div class="zc-field">
+          <label for="zc-base-url">3. Base URL (editable base path; duplicate /v1/v1 prevented)</label>
+          <input id="zc-base-url" class="zc-input" type="text" value="${escapeHtml(formState.baseUrl)}" placeholder="http://127.0.0.1:11434" />
+        </div>
+
+        <div class="zc-field">
+          <label for="zc-api-key">API Key (optional for local; stored only in VS Code SecretStorage)</label>
+          <input id="zc-api-key" class="zc-input" type="password" value="${escapeHtml(formState.apiKey)}" placeholder="Leave blank if unchanged or not required" autocomplete="off" />
+        </div>
+
+        <div class="zc-field">
+          <div class="zc-row-between">
+            <label for="zc-model-id">Model ID (any arbitrary, private, fine-tuned, or unfiltered model ID)</label>
+            <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-discover-btn">Discover Models</button>
+          </div>
+          <input id="zc-model-id" class="zc-input" type="text" value="${escapeHtml(formState.modelId)}" placeholder="e.g. qwen2.5-coder:7b or custom-model" />
+        </div>
+
+        ${discoveredHtml}
+
+        <details style="margin:8px 0">
+          <summary style="cursor:pointer;font-weight:600;font-size:12px">Capabilities, Budgets & LAN Overrides</summary>
+          <div style="padding-top:8px">
+            <label class="zc-checkbox"><input id="zc-cap-tools" type="checkbox" ${formState.nativeTools ? 'checked' : ''} /> Supports native tool calling (uncheck for text-only structured edit mode)</label>
+            <label class="zc-checkbox"><input id="zc-cap-stream" type="checkbox" ${formState.streaming ? 'checked' : ''} /> Enable streaming</label>
+            <label class="zc-checkbox"><input id="zc-cap-lan" type="checkbox" ${formState.allowLan ? 'checked' : ''} /> Explicitly allow private LAN host for this profile (when Local-Only is off)</label>
+            <div class="zc-field" style="margin-top:6px">
+              <label for="zc-ctx-win">Context Window Tokens (0 or blank = no client compaction)</label>
+              <input id="zc-ctx-win" class="zc-input" type="number" value="${escapeHtml(formState.contextWindowTokens)}" placeholder="32768" />
+            </div>
+            <div class="zc-field">
+              <label for="zc-resp-budget">Response Max Tokens (optional)</label>
+              <input id="zc-resp-budget" class="zc-input" type="number" value="${escapeHtml(formState.responseBudgetTokens)}" placeholder="optional" />
+            </div>
+            <div class="zc-field">
+              <label for="zc-timeout">Request Timeout (ms)</label>
+              <input id="zc-timeout" class="zc-input" type="number" value="${escapeHtml(formState.requestTimeoutMs)}" />
+            </div>
+            <div class="zc-row">
+              <div class="zc-field" style="flex:1">
+                <label for="zc-temp">Temperature</label>
+                <input id="zc-temp" class="zc-input" type="number" step="0.1" value="${escapeHtml(formState.temperature)}" placeholder="default" />
+              </div>
+              <div class="zc-field" style="flex:1">
+                <label for="zc-top-p">Top P</label>
+                <input id="zc-top-p" class="zc-input" type="number" step="0.05" value="${escapeHtml(formState.topP)}" placeholder="default" />
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <div class="zc-row" style="margin-top:10px">
+          <button type="button" class="zc-btn zc-btn-sec" id="zc-test-conn">4. Test Connection</button>
+          <button type="button" class="zc-btn" id="zc-save-profile">5. Save Profile &amp; Open Chat</button>
+        </div>
+      </div>
+      ${testResultHtml}
+    </div>
+  `;
+}
+
+function renderDrawer(): string {
+  if (!state || activeDrawer === 'none') return '';
+
+  if (activeDrawer === 'history') {
+    return `<div class="zc-drawer" role="region" aria-label="Conversation History">
+      <div class="zc-row-between" style="margin-bottom:6px">
+        <strong>Workspace Conversations (${state.conversations.length})</strong>
+        <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-close-drawer">Close</button>
+      </div>
+      ${state.conversations
+        .map(
+          (c) => `<div class="zc-row-between" style="padding:5px 0;border-top:1px solid var(--zc-border)">
+            <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" style="flex:1;justify-content:flex-start;overflow:hidden;text-overflow:ellipsis" data-select-conv="${escapeHtml(
+              c.id
+            )}">${c.id === state?.conversation.id ? '● ' : ''}${escapeHtml(c.title)} (${c.messageCount})</button>
+            <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-rename-conv="${escapeHtml(c.id)}" data-conv-title="${escapeHtml(c.title)}">Rename</button>
+            <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-export-conv="${escapeHtml(c.id)}">MD</button>
+            <button type="button" class="zc-btn zc-btn-danger zc-btn-sm" data-del-conv="${escapeHtml(c.id)}">Del</button>
+          </div>`
+        )
+        .join('')}
+    </div>`;
+  }
+
+  if (activeDrawer === 'context') {
+    const ci = state.contextInspection;
+    return `<div class="zc-drawer" role="region" aria-label="Context Inspector">
+      <div class="zc-row-between" style="margin-bottom:6px">
+        <strong>Context Inspector</strong>
+        <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-close-drawer">Close</button>
+      </div>
+      ${
+        ci
+          ? `<div class="zc-help">
+              Estimated prompt total: <strong>~${ci.totalEstimatedTokens} tokens (estimate)</strong>
+              ${
+                ci.authoritativePromptTokens !== undefined
+                  ? ` · Last provider-reported prompt tokens: <strong>${ci.authoritativePromptTokens} (authoritative)</strong>`
+                  : ''
+              }
+              · Configured window: ${ci.contextBudgetTokens > 0 ? ci.contextBudgetTokens : 'Unlimited'}
+            </div>
+            <div class="zc-help" style="margin-top:4px">History messages: ${ci.historyMessagesCount} (~${ci.historyEstimatedTokens} est. tokens)</div>
+            ${
+              ci.items.length > 0
+                ? `<ul style="margin:6px 0 6px 16px;padding:0;font-size:12px">
+                    ${ci.items
+                      .map(
+                        (it) =>
+                          `<li>[${escapeHtml(it.kind)}] ${escapeHtml(it.path ?? it.label)} ${
+                            it.range ? escapeHtml(it.range) : ''
+                          } (~${it.estimatedTokens} est. tokens)</li>`
+                      )
+                      .join('')}
+                  </ul>`
+                : '<div class="zc-help" style="margin-top:4px">No explicit context attachments.</div>'
+            }
+            ${
+              ci.summaryText
+                ? `<div style="margin-top:6px"><strong>Compacted Earlier Summary (~${ci.summaryEstimatedTokens} est. tokens):</strong><pre class="zc-diff">${escapeHtml(
+                    ci.summaryText
+                  )}</pre></div>`
+                : ''
+            }`
+          : '<div class="zc-help">Select a profile to inspect context.</div>'
+      }
+    </div>`;
+  }
+
+  return '';
+}
+
+function renderChatView(): string {
+  if (!state) return '<div class="zc-empty">Loading Z Code…</div>';
+  const activeProfile = state.profiles.find((p) => p.id === state?.activeProfileId);
+  const conv = state.conversation;
+
+  const banners: string[] = [];
+  if (!state.workspaceTrusted) {
+    banners.push(
+      `<div class="zc-banner zc-banner-warn" role="alert">Workspace is untrusted: Z Code is restricted to read-only tools. File edits and terminal commands are disabled.</div>`
+    );
+  }
+  if (state.providerSwitchNotice) {
+    const sw = state.providerSwitchNotice;
+    banners.push(
+      `<div class="zc-banner zc-banner-warn" role="status"><strong>Destination changed:</strong> Next message will send conversation history to <strong>${escapeHtml(
+        sw.toHost
+      )}</strong> (${escapeHtml(sw.toProfileName)} · ${escapeHtml(sw.toModelId)}) instead of ${escapeHtml(
+        sw.fromHost
+      )}.</div>`
+    );
+  }
+  if (state.lastNotice) {
+    const cls =
+      state.lastNotice.level === 'error'
+        ? 'zc-banner-error'
+        : state.lastNotice.level === 'warning'
+        ? 'zc-banner-warn'
+        : 'zc-banner-info';
+    banners.push(`<div class="zc-banner ${cls}" role="status">${escapeHtml(state.lastNotice.text)}</div>`);
+  }
+
+  const planBannerHtml =
+    conv.mode === 'plan' && conv.planText && !conv.planApproved
+      ? `<div class="zc-card zc-banner-info">
+          <div class="zc-row-between" style="margin-bottom:6px">
+            <strong>Editable Implementation Plan</strong>
+            <button type="button" class="zc-btn zc-btn-sm" id="zc-approve-plan">Approve Plan &amp; Switch to Agent</button>
+          </div>
+          <textarea id="zc-plan-editor" class="zc-textarea" rows="5">${escapeHtml(conv.planText)}</textarea>
+        </div>`
+      : '';
+
+  const pendingApprovalHtml = state.pendingApproval
+    ? `<div class="zc-card zc-banner-warn" role="alertdialog" aria-label="Tool approval required">
+        <div><strong>Approval Required: ${escapeHtml(state.pendingApproval.toolName)}</strong></div>
+        <div style="margin:4px 0">${escapeHtml(state.pendingApproval.summary)}</div>
+        ${
+          state.pendingApproval.affectedPaths.length
+            ? `<div class="zc-help">Affected paths: ${escapeHtml(state.pendingApproval.affectedPaths.join(', '))}</div>`
+            : ''
+        }
+        ${
+          state.pendingApproval.commandDetails
+            ? `<div class="zc-diff">Shell: ${escapeHtml(state.pendingApproval.commandDetails.shell)}\nCWD: ${escapeHtml(
+                state.pendingApproval.commandDetails.cwd
+              )}\nCommand: ${escapeHtml(state.pendingApproval.commandDetails.command)}</div>
+              <div class="zc-help" style="margin-top:4px;color:var(--zc-warn)">Note: ${escapeHtml(
+                state.pendingApproval.commandDetails.localOnlyNetworkNote
+              )}</div>`
+            : ''
+        }
+        ${
+          state.pendingApproval.diffText
+            ? `<pre class="zc-diff">${escapeHtml(state.pendingApproval.diffText)}</pre>`
+            : ''
+        }
+        <div class="zc-row" style="margin-top:8px">
+          <button type="button" class="zc-btn" data-approve-tool="${escapeHtml(state.pendingApproval.approvalId)}" data-approved="true">Approve</button>
+          <button type="button" class="zc-btn zc-btn-danger" data-approve-tool="${escapeHtml(state.pendingApproval.approvalId)}" data-approved="false">Reject</button>
+          ${
+            state.pendingApproval.proposalId
+              ? `<button type="button" class="zc-btn zc-btn-sec" data-open-diff="${escapeHtml(
+                  state.pendingApproval.proposalId
+                )}">Open Native Diff</button>`
+              : ''
+          }
+        </div>
+      </div>`
+    : '';
+
+  const pendingProposalsHtml =
+    state.pendingProposals.length > 0 && !state.pendingApproval
+      ? state.pendingProposals
+          .map(
+            (p) => `<div class="zc-card zc-banner-info">
+              <div class="zc-row-between">
+                <strong>Pending Edit: ${escapeHtml(p.relativePath)}</strong>
+                <span class="zc-pill">${escapeHtml(p.id)}</span>
+              </div>
+              <div class="zc-help">${escapeHtml(p.summary)}</div>
+              <pre class="zc-diff">${escapeHtml(p.diffText)}</pre>
+              <div class="zc-row" style="margin-top:6px">
+                <button type="button" class="zc-btn zc-btn-sm" data-accept-prop="${escapeHtml(p.id)}">Accept Edit</button>
+                <button type="button" class="zc-btn zc-btn-danger zc-btn-sm" data-reject-prop="${escapeHtml(p.id)}">Reject</button>
+                <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-open-diff="${escapeHtml(p.id)}">Open Native Diff</button>
+              </div>
+            </div>`
+          )
+          .join('')
+      : '';
+
+  const messagesHtml =
+    conv.messages.length === 0
+      ? `<div class="zc-empty">
+          <div><strong>Z Code Ready</strong></div>
+          <div class="zc-help" style="margin-top:4px">
+            ${
+              activeProfile
+                ? `Active: ${escapeHtml(activeProfile.modelId)} @ ${escapeHtml(
+                    state.activeDestinationHost ?? ''
+                  )} (${escapeHtml(activeProfile.protocol)})`
+                : 'Configure a provider to begin.'
+            }
+          </div>
+          <div class="zc-help" style="margin-top:4px">Choose Ask, Plan, or Agent mode and describe your coding task below.</div>
+        </div>`
+      : conv.messages
+          .filter((m) => m.role !== 'system')
+          .map((m) => {
+            const cls =
+              m.role === 'user'
+                ? 'zc-msg zc-msg-user'
+                : m.role === 'assistant'
+                ? 'zc-msg zc-msg-assistant'
+                : 'zc-msg zc-msg-tool';
+            const roleLabel =
+              m.role === 'user'
+                ? 'You'
+                : m.role === 'assistant'
+                ? `Z Code${m.providerMeta ? ` · ${m.providerMeta.modelId} @ ${m.providerMeta.host}` : ''}`
+                : `Tool: ${m.toolName ?? 'result'}`;
+            const usageBadge = m.usage
+              ? `<span class="zc-pill">${m.usage.totalTokens ?? '?'} tok (${
+                  m.usage.authoritative ? 'provider' : 'est.'
+                })</span>`
+              : '';
+            const body =
+              m.role === 'tool'
+                ? `<details><summary style="cursor:pointer">Output (${m.content.length} chars)</summary><pre class="zc-diff">${escapeHtml(
+                    m.content
+                  )}</pre></details>`
+                : `<div class="zc-msg-body">${renderMarkdown(m.content)}</div>`;
+            const errHtml = m.error
+              ? `<div class="zc-banner zc-banner-error" style="margin-top:6px">${escapeHtml(m.error.code)}: ${escapeHtml(
+                  m.error.message
+                )}</div>`
+              : '';
+            return `<article class="${cls}">
+              <div class="zc-msg-header">
+                <span>${escapeHtml(roleLabel)}</span>
+                <span>${usageBadge}</span>
+              </div>
+              ${body}
+              ${errHtml}
+            </article>`;
+          })
+          .join('');
+
+  // Live streaming draft bubble
+  const streamingIds = Object.keys(streamingTextById);
+  const streamingBubbleHtml =
+    state.isStreaming && streamingIds.length > 0
+      ? streamingIds
+          .map(
+            (id) => `<article class="zc-msg zc-msg-assistant" aria-live="polite">
+              <div class="zc-msg-header"><span>Z Code (streaming…)</span></div>
+              <div class="zc-msg-body">${renderMarkdown(streamingTextById[id])}</div>
+            </article>`
+          )
+          .join('')
+      : '';
+
+  const activitiesHtml =
+    conv.activities.length > 0
+      ? `<details ${state.isStreaming ? 'open' : ''}>
+          <summary style="cursor:pointer;font-size:12px;font-weight:600">Tool Activity (${conv.activities.length})</summary>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px">
+            ${conv.activities
+              .slice(-15)
+              .map(
+                (a) => `<div class="zc-activity">
+                  <div class="zc-row-between">
+                    <strong>${escapeHtml(a.toolName)}</strong>
+                    <span class="zc-pill">${escapeHtml(a.approvalState)} · ${escapeHtml(a.status)}</span>
+                  </div>
+                  <div>${escapeHtml(a.summary)}</div>
+                  ${a.affectedPaths.length ? `<div class="zc-help">Paths: ${escapeHtml(a.affectedPaths.join(', '))}</div>` : ''}
+                  ${a.outputPreview ? `<pre class="zc-diff">${escapeHtml(a.outputPreview)}</pre>` : ''}
+                </div>`
+              )
+              .join('')}
+          </div>
+        </details>`
+      : '';
+
+  const elapsedStr =
+    state.isStreaming && state.streamStartedAt
+      ? `${((Date.now() - state.streamStartedAt) / 1000).toFixed(1)}s`
+      : '';
+
+  const statusBarHtml = state.isStreaming
+    ? `<div class="zc-status-bar" role="status" aria-live="polite">
+        <span id="zc-stream-status">${escapeHtml(state.statusText ?? 'Working…')} (${elapsedStr})</span>
+        <button type="button" class="zc-btn zc-btn-danger zc-btn-sm" id="zc-stop-btn">Stop</button>
+      </div>`
+    : '';
+
+  return `
+    <header class="zc-header">
+      <div class="zc-row-between">
+        <div class="zc-row">
+          <select id="zc-profile-select" class="zc-select zc-select-compact" aria-label="Active provider profile">
+            ${state.profiles
+              .map(
+                (p) =>
+                  `<option value="${escapeHtml(p.id)}" ${p.id === state?.activeProfileId ? 'selected' : ''}>${escapeHtml(
+                    p.name
+                  )}</option>`
+              )
+              .join('')}
+          </select>
+          <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-open-profiles" title="Configure providers">Providers</button>
+        </div>
+        <div class="zc-row">
+          <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-toggle-history" title="Conversation history">History</button>
+          <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-toggle-context" title="Context inspector">Context</button>
+          <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-new-chat" title="New conversation">+ New</button>
+        </div>
+      </div>
+
+      <div class="zc-row-between">
+        <div class="zc-row" style="flex:1;min-width:0">
+          ${
+            activeProfile
+              ? `<input id="zc-inline-model" list="zc-active-models" class="zc-input" style="padding:2px 6px;font-size:11px;max-width:170px" value="${escapeHtml(
+                  activeProfile.modelId
+                )}" aria-label="Model ID" title="Pick a discovered model or type any custom/uncensored Model ID and press Enter" />
+                <datalist id="zc-active-models">
+                  ${(state.discoveredModels ?? [])
+                    .map((m) => `<option value="${escapeHtml(m.id)}"></option>`)
+                    .join('')}
+                </datalist>
+                <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-refresh-models" title="Discover installed/available models from active provider">↻</button>`
+              : ''
+          }
+          <span class="zc-pill" title="Active destination host">→ ${escapeHtml(
+            state.activeDestinationHost ?? 'none'
+          )}</span>
+        </div>
+        <button type="button" id="zc-local-only-btn" class="zc-pill ${
+          state.localOnly ? 'zc-pill-local' : ''
+        }" aria-pressed="${state.localOnly}" title="Toggle enforced local-only transport mode">
+          ${state.localOnly ? 'Local-Only: ON' : 'Local-Only: OFF'}
+        </button>
+      </div>
+
+      <div class="zc-row-between">
+        <div class="zc-mode-bar" style="flex:1" role="radiogroup" aria-label="Agent Mode">
+          ${(['ask', 'plan', 'agent'] as AgentMode[])
+            .map(
+              (m) =>
+                `<button type="button" class="zc-mode-btn ${conv.mode === m ? 'active' : ''}" data-set-mode="${m}">${
+                  m.charAt(0).toUpperCase() + m.slice(1)
+                }</button>`
+            )
+            .join('')}
+        </div>
+        ${
+          state.undoCount > 0
+            ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-undo-btn" title="Undo last Z Code edit">Undo (${state.undoCount})</button>`
+            : ''
+        }
+      </div>
+    </header>
+
+    ${banners.join('')}
+    ${renderDrawer()}
+
+    <main class="zc-main" id="zc-thread" role="log" aria-label="Conversation">
+      ${messagesHtml}
+      ${streamingBubbleHtml}
+      ${planBannerHtml}
+      ${pendingApprovalHtml}
+      ${pendingProposalsHtml}
+      ${activitiesHtml}
+    </main>
+
+    ${statusBarHtml}
+
+    <footer class="zc-composer">
+      ${
+        conv.attachments.length > 0
+          ? `<div class="zc-attachments">
+              ${conv.attachments
+                .map(
+                  (a) => `<span class="zc-chip">${escapeHtml(a.label)} (~${a.estimatedTokens}t) <button type="button" aria-label="Remove ${escapeHtml(
+                    a.label
+                  )}" data-remove-att="${escapeHtml(a.id)}">×</button></span>`
+                )
+                .join('')}
+            </div>`
+          : ''
+      }
+      <div class="zc-row">
+        <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-attach="file">+ File</button>
+        <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-attach="selection">+ Selection</button>
+        <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-attach="diagnostics">+ Diagnostics</button>
+        <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-attach="git-diff">+ Git Diff</button>
+      </div>
+      <textarea id="zc-prompt" class="zc-textarea" rows="3" placeholder="Ask Z Code, request a plan, or delegate a coding task… (Enter to send, Shift+Enter for newline)" ${
+        state.isStreaming ? 'disabled' : ''
+      }>${escapeHtml(conv.draft ?? '')}</textarea>
+      <div class="zc-row-between">
+        <span class="zc-help">${
+          conv.mode === 'ask'
+            ? 'Ask: read-only'
+            : conv.mode === 'plan'
+            ? 'Plan: read-only + editable plan'
+            : 'Agent: edits & commands gated by approval'
+        }</span>
+        <div class="zc-row">
+          ${
+            !state.isStreaming && conv.messages.some((m) => m.role === 'user')
+              ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-regen-btn">Regenerate</button>`
+              : ''
+          }
+          <button type="button" class="zc-btn" id="zc-send-btn" ${state.isStreaming ? 'disabled' : ''}>Send</button>
+        </div>
+      </div>
+    </footer>
+  `;
+}
+
+function render(): void {
+  const root = document.getElementById('app');
+  if (!root) return;
+
+  if (state?.setupRequired && activeView === 'chat') {
+    activeView = 'setup';
+  }
+
+  root.innerHTML =
+    activeView === 'setup'
+      ? renderSetupOrProfiles(true)
+      : activeView === 'profiles'
+      ? renderSetupOrProfiles(false)
+      : renderChatView();
+
+  bindEvents();
+
+  if (activeView === 'chat') {
+    const thread = document.getElementById('zc-thread');
+    if (thread) thread.scrollTop = thread.scrollHeight;
+  }
+
+  manageElapsedTimer();
+}
+
+function manageElapsedTimer(): void {
+  if (elapsedTimer !== null) {
+    window.clearInterval(elapsedTimer);
+    elapsedTimer = null;
+  }
+  if (state?.isStreaming && state.streamStartedAt) {
+    elapsedTimer = window.setInterval(() => {
+      const el = document.getElementById('zc-stream-status');
+      if (el && state?.streamStartedAt) {
+        const secs = ((Date.now() - state.streamStartedAt) / 1000).toFixed(1);
+        el.textContent = `${state.statusText ?? 'Working…'} (${secs}s)`;
+      }
+    }, 250);
+  }
+}
+
+function bindEvents(): void {
+  // Setup & Profile Form Events
+  document.querySelectorAll<HTMLButtonElement>('[data-step-kind]').forEach((btn) => {
+    btn.onclick = () => {
+      formState.stepKind = btn.dataset.stepKind === 'remote' ? 'remote' : 'local';
+      loadPresetIntoForm(formState.stepKind === 'local' ? 'ollama-local' : 'openai-remote');
+      render();
+    };
+  });
+
+  const presetEl = document.getElementById('zc-preset') as HTMLSelectElement | null;
+  if (presetEl) {
+    presetEl.onchange = () => {
+      loadPresetIntoForm(presetEl.value);
+      render();
+    };
+  }
+
+  const bindInput = (id: string, onChange: (val: string) => void) => {
+    const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
+    if (el) {
+      el.oninput = () => onChange(el.value);
+      el.onchange = () => onChange(el.value);
+    }
+  };
+
+  bindInput('zc-prof-name', (v) => (formState.name = v));
+  bindInput('zc-protocol', (v) => {
+    formState.protocol = v as ProtocolFamily;
+    render();
+  });
+  bindInput('zc-ollama-port', (v) => {
+    formState.ollamaPort = v;
+    const cleanPort = v.replace(/[^0-9]/g, '');
+    if (cleanPort) {
+      try {
+        const u = new URL(formState.baseUrl || 'http://127.0.0.1:11434');
+        u.port = cleanPort;
+        formState.baseUrl = u.toString().replace(/\/$/, '');
+        const baseInput = document.getElementById('zc-base-url') as HTMLInputElement | null;
+        if (baseInput) baseInput.value = formState.baseUrl;
+      } catch {
+        formState.baseUrl = `http://127.0.0.1:${cleanPort}`;
+      }
+    }
+  });
+  bindInput('zc-base-url', (v) => (formState.baseUrl = v));
+  bindInput('zc-api-key', (v) => (formState.apiKey = v));
+  bindInput('zc-model-id', (v) => (formState.modelId = v));
+  bindInput('zc-ctx-win', (v) => (formState.contextWindowTokens = v));
+  bindInput('zc-resp-budget', (v) => (formState.responseBudgetTokens = v));
+  bindInput('zc-timeout', (v) => (formState.requestTimeoutMs = v));
+  bindInput('zc-temp', (v) => (formState.temperature = v));
+  bindInput('zc-top-p', (v) => (formState.topP = v));
+
+  const discoveredEl = document.getElementById('zc-discovered') as HTMLSelectElement | null;
+  if (discoveredEl) {
+    discoveredEl.onchange = () => {
+      if (discoveredEl.value) {
+        formState.modelId = discoveredEl.value;
+        const mInput = document.getElementById('zc-model-id') as HTMLInputElement | null;
+        if (mInput) mInput.value = formState.modelId;
+      }
+    };
+  }
+
+  const bindCheck = (id: string, onChange: (checked: boolean) => void) => {
+    const el = document.getElementById(id) as HTMLInputElement | null;
+    if (el) el.onchange = () => onChange(el.checked);
+  };
+  bindCheck('zc-cap-tools', (c) => (formState.nativeTools = c));
+  bindCheck('zc-cap-stream', (c) => (formState.streaming = c));
+  bindCheck('zc-cap-lan', (c) => (formState.allowLan = c));
+
+  const discoverBtn = document.getElementById('zc-discover-btn');
+  if (discoverBtn) {
+    discoverBtn.onclick = () => {
+      discoveryError = null;
+      post({ type: 'discoverModels', payload: buildFormPayload(false) });
+    };
+  }
+
+  const testConnBtn = document.getElementById('zc-test-conn');
+  if (testConnBtn) {
+    testConnBtn.onclick = () => {
+      lastConnTest = null;
+      post({ type: 'testConnection', payload: buildFormPayload(false) });
+    };
+  }
+
+  const saveProfBtn = document.getElementById('zc-save-profile');
+  if (saveProfBtn) {
+    saveProfBtn.onclick = () => {
+      post({ type: 'saveProfile', payload: buildFormPayload(true) });
+    };
+  }
+
+  const backChatBtn = document.getElementById('zc-back-chat');
+  if (backChatBtn) {
+    backChatBtn.onclick = () => {
+      activeView = 'chat';
+      render();
+    };
+  }
+
+  const newProfBtn = document.getElementById('zc-new-profile');
+  if (newProfBtn) {
+    newProfBtn.onclick = () => {
+      formState.editingId = undefined;
+      loadPresetIntoForm('ollama-local');
+      render();
+    };
+  }
+
+  document.querySelectorAll<HTMLButtonElement>('[data-edit-profile]').forEach((btn) => {
+    btn.onclick = () => {
+      const p = state?.profiles.find((x) => x.id === btn.dataset.editProfile);
+      if (p) {
+        loadProfileIntoForm(p);
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-del-profile]').forEach((btn) => {
+    btn.onclick = () => {
+      if (btn.dataset.delProfile) {
+        post({ type: 'deleteProfile', profileId: btn.dataset.delProfile });
+      }
+    };
+  });
+
+  // Main Chat Events
+  const profileSelect = document.getElementById('zc-profile-select') as HTMLSelectElement | null;
+  if (profileSelect) {
+    profileSelect.onchange = () => post({ type: 'selectProfile', profileId: profileSelect.value });
+  }
+
+  const inlineModel = document.getElementById('zc-inline-model') as HTMLInputElement | null;
+  if (inlineModel && state?.activeProfileId) {
+    const pid = state.activeProfileId;
+    inlineModel.onkeydown = (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        post({ type: 'updateModelId', profileId: pid, modelId: inlineModel.value });
+      }
+    };
+    inlineModel.onchange = () => {
+      post({ type: 'updateModelId', profileId: pid, modelId: inlineModel.value });
+    };
+    inlineModel.onblur = () => {
+      post({ type: 'updateModelId', profileId: pid, modelId: inlineModel.value });
+    };
+  }
+
+  const refreshModelsBtn = document.getElementById('zc-refresh-models');
+  if (refreshModelsBtn) {
+    refreshModelsBtn.onclick = () => post({ type: 'refreshActiveModels' });
+  }
+
+  const openProfilesBtn = document.getElementById('zc-open-profiles');
+  if (openProfilesBtn) {
+    openProfilesBtn.onclick = () => {
+      const active = state?.profiles.find((p) => p.id === state?.activeProfileId);
+      if (active) loadProfileIntoForm(active);
+      activeView = 'profiles';
+      render();
+    };
+  }
+
+  const localOnlyBtn = document.getElementById('zc-local-only-btn');
+  if (localOnlyBtn && state) {
+    localOnlyBtn.onclick = () => post({ type: 'toggleLocalOnly', enabled: !state!.localOnly });
+  }
+
+  const histBtn = document.getElementById('zc-toggle-history');
+  if (histBtn) {
+    histBtn.onclick = () => {
+      activeDrawer = activeDrawer === 'history' ? 'none' : 'history';
+      render();
+    };
+  }
+
+  const ctxBtn = document.getElementById('zc-toggle-context');
+  if (ctxBtn) {
+    ctxBtn.onclick = () => {
+      activeDrawer = activeDrawer === 'context' ? 'none' : 'context';
+      render();
+    };
+  }
+
+  const closeDrawer = document.getElementById('zc-close-drawer');
+  if (closeDrawer) {
+    closeDrawer.onclick = () => {
+      activeDrawer = 'none';
+      render();
+    };
+  }
+
+  const newChatBtn = document.getElementById('zc-new-chat');
+  if (newChatBtn) {
+    newChatBtn.onclick = () => post({ type: 'newConversation' });
+  }
+
+  const undoBtn = document.getElementById('zc-undo-btn');
+  if (undoBtn) {
+    undoBtn.onclick = () => post({ type: 'undoLastEdit' });
+  }
+
+  document.querySelectorAll<HTMLButtonElement>('[data-set-mode]').forEach((btn) => {
+    btn.onclick = () => {
+      const mode = btn.dataset.setMode as AgentMode;
+      post({ type: 'setMode', mode });
+    };
+  });
+
+  const approvePlanBtn = document.getElementById('zc-approve-plan');
+  if (approvePlanBtn) {
+    approvePlanBtn.onclick = () => {
+      const editor = document.getElementById('zc-plan-editor') as HTMLTextAreaElement | null;
+      post({ type: 'approvePlan', editedPlan: editor?.value });
+    };
+  }
+
+  document.querySelectorAll<HTMLButtonElement>('[data-approve-tool]').forEach((btn) => {
+    btn.onclick = () => {
+      post({
+        type: 'approveTool',
+        approvalId: btn.dataset.approveTool!,
+        approved: btn.dataset.approved === 'true',
+      });
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-open-diff]').forEach((btn) => {
+    btn.onclick = () => post({ type: 'openDiff', proposalId: btn.dataset.openDiff! });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-accept-prop]').forEach((btn) => {
+    btn.onclick = () => post({ type: 'acceptProposal', proposalId: btn.dataset.acceptProp! });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-reject-prop]').forEach((btn) => {
+    btn.onclick = () => post({ type: 'rejectProposal', proposalId: btn.dataset.rejectProp! });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-attach]').forEach((btn) => {
+    btn.onclick = () =>
+      post({
+        type: 'attachContext',
+        kind: btn.dataset.attach as 'file' | 'selection' | 'diagnostics' | 'git-diff',
+      });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-remove-att]').forEach((btn) => {
+    btn.onclick = () => post({ type: 'removeAttachment', attachmentId: btn.dataset.removeAtt! });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-select-conv]').forEach((btn) => {
+    btn.onclick = () => {
+      post({ type: 'selectConversation', conversationId: btn.dataset.selectConv! });
+      activeDrawer = 'none';
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-rename-conv]').forEach((btn) => {
+    btn.onclick = () => {
+      const next = window.prompt('Rename conversation:', btn.dataset.convTitle ?? '');
+      if (next && next.trim()) {
+        post({ type: 'renameConversation', conversationId: btn.dataset.renameConv!, title: next.trim() });
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-export-conv]').forEach((btn) => {
+    btn.onclick = () => post({ type: 'exportConversation', conversationId: btn.dataset.exportConv! });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-del-conv]').forEach((btn) => {
+    btn.onclick = () => post({ type: 'deleteConversation', conversationId: btn.dataset.delConv! });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-copy-code]').forEach((btn) => {
+    btn.onclick = () => {
+      const codeEl = document.querySelector(`[data-code-idx="${btn.dataset.copyCode}"]`);
+      if (codeEl && navigator.clipboard) {
+        void navigator.clipboard.writeText(codeEl.textContent ?? '');
+        btn.textContent = 'Copied';
+        setTimeout(() => (btn.textContent = 'Copy'), 1200);
+      }
+    };
+  });
+
+  const stopBtn = document.getElementById('zc-stop-btn');
+  if (stopBtn) {
+    stopBtn.onclick = () => post({ type: 'stopGeneration' });
+  }
+
+  const regenBtn = document.getElementById('zc-regen-btn');
+  if (regenBtn) {
+    regenBtn.onclick = () => post({ type: 'regenerate' });
+  }
+
+  const promptEl = document.getElementById('zc-prompt') as HTMLTextAreaElement | null;
+  const sendBtn = document.getElementById('zc-send-btn');
+  const doSend = () => {
+    if (!promptEl) return;
+    const text = promptEl.value.trim();
+    if (!text) return;
+    streamingTextById = {};
+    post({ type: 'sendMessage', text });
+  };
+  if (sendBtn) sendBtn.onclick = doSend;
+  if (promptEl) {
+    promptEl.oninput = () => post({ type: 'saveDraft', text: promptEl.value });
+    promptEl.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        doSend();
+      }
+    };
+  }
+}
+
+window.addEventListener('message', (event: MessageEvent<HostToWebviewMessage>) => {
+  const msg = event.data;
+  if (!msg) return;
+
+  if (msg.type === 'state') {
+    const wasSetup = activeView === 'setup';
+    state = msg.state;
+    if (!state.isStreaming) {
+      streamingTextById = {};
+    }
+    if (state.setupRequired && !wasSetup && state.profiles.length === 0) {
+      activeView = 'setup';
+      // Auto-discover existing local models (e.g. Ollama / LM Studio) on first-run setup
+      if (formState.stepKind === 'local') {
+        post({ type: 'discoverModels', payload: buildFormPayload(false) });
+      }
+    } else if (!state.setupRequired && activeView === 'setup' && state.profiles.length > 0) {
+      activeView = 'chat';
+    }
+    render();
+  } else if (msg.type === 'streamDelta') {
+    streamingTextById[msg.messageId] = msg.fullText;
+    render();
+  } else if (msg.type === 'connectionTestResult') {
+    lastConnTest = msg.result;
+    if (msg.result.discoveredModels && msg.result.discoveredModels.length > 0) {
+      discoveredModels = msg.result.discoveredModels;
+    }
+    render();
+  } else if (msg.type === 'modelsDiscovered') {
+    discoveredModels = msg.models;
+    discoveryError = msg.error ?? null;
+    // If existing models were found and the current input is empty or an un-installed placeholder, select the first discovered model
+    if (
+      discoveredModels.length > 0 &&
+      (!formState.modelId.trim() ||
+        ((formState.modelId === 'qwen2.5-coder:7b' || formState.modelId === 'local-model') &&
+          !discoveredModels.some((m) => m.id === formState.modelId)))
+    ) {
+      formState.modelId = discoveredModels[0].id;
+    }
+    render();
+  } else if (msg.type === 'openView') {
+    activeView = msg.view;
+    if (msg.view === 'profiles') {
+      const active = state?.profiles.find((p) => p.id === state?.activeProfileId);
+      if (active) loadProfileIntoForm(active);
+    }
+    if ((msg.view === 'setup' || msg.view === 'profiles') && formState.stepKind === 'local') {
+      post({ type: 'discoverModels', payload: buildFormPayload(false) });
+    }
+    render();
+  }
+});
+
+post({ type: 'ready' });

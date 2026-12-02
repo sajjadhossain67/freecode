@@ -1,0 +1,8 @@
+node_modules/
+dist/
+out/
+out-test/
+.vscode-test/
+*.vsix
+.DS_Store
+Thumbs.db

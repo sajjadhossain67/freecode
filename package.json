@@ -1,0 +1,242 @@
+{
+  "name": "z-code",
+  "displayName": "Z Code",
+  "description": "Provider-independent coding agent for VS Code with local-first inference, explicit permissions, and no artificial token limits.",
+  "version": "0.1.0",
+  "publisher": "z-code",
+  "author": {
+    "name": "Sajjad Hossain",
+    "email": "sajjad19397@gmail.com",
+    "url": "https://sajjad-hossain.netlify.app"
+  },
+  "homepage": "https://github.com/sajjadhossain67/z-code#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sajjadhossain67/z-code.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sajjadhossain67/z-code/issues"
+  },
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "AI",
+    "Programming Languages",
+    "Other"
+  ],
+  "keywords": [
+    "coding-agent",
+    "local-llm",
+    "ollama",
+    "openai",
+    "anthropic",
+    "gemini",
+    "byok",
+    "offline"
+  ],
+  "icon": "media/icon.png",
+  "activationEvents": [
+    "onView:zCode.sidebarView",
+    "onCommand:zCode.open",
+    "onCommand:zCode.newChat",
+    "onCommand:zCode.configureProvider",
+    "onCommand:zCode.testConnection",
+    "onCommand:zCode.explainSelection",
+    "onCommand:zCode.editSelection",
+    "onCommand:zCode.reviewDiff",
+    "onCommand:zCode.undoLastEdit",
+    "onCommand:zCode.toggleLocalOnly"
+  ],
+  "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In untrusted workspaces, Z Code restricts tools to read-only inspection and disables file edits and terminal command execution."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Z Code requires local or remote filesystem access for repository tools."
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "zCode-activitybar",
+          "title": "Z Code",
+          "icon": "media/zcode-activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "zCode-activitybar": [
+        {
+          "type": "webview",
+          "id": "zCode.sidebarView",
+          "name": "Z Code"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "zCode.open",
+        "title": "Z Code: Open Sidebar",
+        "category": "Z Code"
+      },
+      {
+        "command": "zCode.newChat",
+        "title": "Z Code: New Chat",
+        "category": "Z Code",
+        "icon": "$(add)"
+      },
+      {
+        "command": "zCode.configureProvider",
+        "title": "Z Code: Configure Provider",
+        "category": "Z Code",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "zCode.testConnection",
+        "title": "Z Code: Test Provider Connection",
+        "category": "Z Code",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "zCode.explainSelection",
+        "title": "Z Code: Explain Selection",
+        "category": "Z Code"
+      },
+      {
+        "command": "zCode.editSelection",
+        "title": "Z Code: Edit Selection",
+        "category": "Z Code"
+      },
+      {
+        "command": "zCode.reviewDiff",
+        "title": "Z Code: Review Pending Diff",
+        "category": "Z Code"
+      },
+      {
+        "command": "zCode.undoLastEdit",
+        "title": "Z Code: Undo Last Agent Edit",
+        "category": "Z Code"
+      },
+      {
+        "command": "zCode.toggleLocalOnly",
+        "title": "Z Code: Toggle Local-Only Mode",
+        "category": "Z Code"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "zCode.explainSelection",
+          "when": "editorHasSelection",
+          "group": "zCode@1"
+        },
+        {
+          "command": "zCode.editSelection",
+          "when": "editorHasSelection",
+          "group": "zCode@2"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "zCode.newChat",
+          "when": "view == zCode.sidebarView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "zCode.configureProvider",
+          "when": "view == zCode.sidebarView",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Z Code",
+      "properties": {
+        "zCode.localOnly": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enforce local-only mode in the extension host transport layer. Only loopback endpoints are permitted; remote requests, redirects, and cloud fallbacks are blocked. Note: this governs Z Code's own network requests and does not restrict network access of approved terminal commands."
+        },
+        "zCode.allowLanServers": {
+          "type": "boolean",
+          "default": false,
+          "description": "Explicitly allow private LAN inference servers (RFC1918 / RFC4193) when Local-Only mode is disabled. Destination host is always shown in the sidebar."
+        },
+        "zCode.defaultMode": {
+          "type": "string",
+          "enum": [
+            "ask",
+            "plan",
+            "agent"
+          ],
+          "default": "ask",
+          "description": "Default mode for new conversations."
+        },
+        "zCode.maxAgentSteps": {
+          "type": "integer",
+          "default": 50,
+          "minimum": 0,
+          "description": "Maximum number of tool-execution steps per Agent run before pausing (0 = unlimited)."
+        },
+        "zCode.maxAgentDurationMs": {
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "description": "Maximum wall-clock duration in milliseconds per Agent run before pausing (0 = unlimited)."
+        },
+        "zCode.autoApproveReadOnly": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically approve read-only workspace tools (list files, search text, read file, read diagnostics, inspect git changes)."
+        },
+        "zCode.autoApproveEdits": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically approve proposed file edits in Agent mode without prompting per diff."
+        },
+        "zCode.autoApproveCommands": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically approve terminal commands in Agent mode (not recommended; commands can access the network and modify the system)."
+        },
+        "zCode.defaultCommandTimeoutMs": {
+          "type": "integer",
+          "default": 120000,
+          "minimum": 0,
+          "description": "Default timeout in milliseconds for terminal commands run by Z Code (0 = no timeout)."
+        },
+        "zCode.maxOutputBytes": {
+          "type": "integer",
+          "default": 262144,
+          "minimum": 4096,
+          "description": "Maximum bytes returned per tool output or command result."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "compile:tests": "tsc -p tsconfig.test.json",
+    "test:unit": "npm run compile:tests && node --test out-test/test/unit/*.test.js",
+    "test:integration": "npm run build && npm run compile:tests && node out-test/test/integration/runTest.js",
+    "test:vsix": "npm run compile:tests && node out-test/test/integration/verifyVsix.js",
+    "test": "npm run typecheck && npm run build && npm run test:unit",
+    "package": "npm run build && npx @vscode/vsce package --no-dependencies --allow-missing-repository -o z-code-0.1.0.vsix"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/test-electron": "^2.4.1",
+    "@vscode/vsce": "^3.2.1",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2"
+  }
+}
