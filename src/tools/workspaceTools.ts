@@ -1389,6 +1389,22 @@ export class ToolDispatcher {
     const baseHash = snapshot ? snapshot.hash : currentHash;
     const built = this.buildProposedContent(baseContent, args);
     if (!built.ok) {
+      // Help smaller local models recover in 1 turn by returning current contents when file is small
+      if (baseContent.length <= 8192 && built.error.includes('not found')) {
+        this.readSnapshots.set(path.resolve(resolved.absolutePath), {
+          hash: baseHash,
+          content: baseContent,
+          readAt: Date.now(),
+        });
+        const numbered = baseContent
+          .split(/\r?\n/)
+          .map((l, idx) => `${idx + 1}: ${l}`)
+          .join('\n');
+        return {
+          ok: false,
+          error: `${built.error}\nCurrent contents of ${resolved.relativePath}:\n${numbered}\nCall apply_edit with exact search/replace or newContent.`,
+        };
+      }
       return { ok: false, error: built.error };
     }
 

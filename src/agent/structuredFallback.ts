@@ -373,5 +373,18 @@ export function parseInlineXmlToolCalls(responseText: string): {
     }
   }
 
+  // 3. Fallback: bare top-level JSON tool call objects (outside any code fence, no XML tags)
+  // matching exact known Z Code tool names. Strip all fenced blocks first so non-JSON fences
+  // (e.g. ```bash, ```ts, ```py) can never be extracted as tool calls.
+  if (calls.length === 0 && errors.length === 0 && responseText.includes('"name"') && responseText.includes('"arguments"')) {
+    const unfencedText = responseText.replace(/```[\s\S]*?```/g, '');
+    if (unfencedText.includes('"name"') && unfencedText.includes('"arguments"')) {
+      const objs = extractBalancedJsonObjects(unfencedText);
+      for (const o of objs) {
+        tryAcceptObject(o, false);
+      }
+    }
+  }
+
   return { calls, errors };
 }

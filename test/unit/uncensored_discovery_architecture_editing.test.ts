@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import { OllamaAdapter } from '../../src/providers/ollama';
 import { OpenAICompatibleAdapter } from '../../src/providers/openai';
 import { classifyHttpError } from '../../src/providers/base';
+import { parseInlineXmlToolCalls } from '../../src/agent/structuredFallback';
 import { NodeWorkspaceHost, summarizeWorkspaceArchitecture, ToolDispatcher } from '../../src/tools/workspaceTools';
 import { AgentOrchestrator } from '../../src/agent/orchestrator';
 import { ProviderProfile } from '../../src/types';
@@ -317,6 +318,138 @@ test('OpenRouter HTTP 404 "No endpoints found that support tool use" classifies 
     assert.equal(attempts, 2, 'Expected immediate retry without native tools');
     const reply = outcome.newMessages.find((m) => m.role === 'assistant')?.content ?? '';
     assert.ok(reply.includes('Working without native tools.'));
+  } finally {
+    server.close();
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('parseInlineXmlToolCalls handles fenced/bare JSON tool calls while strictly ignoring non-JSON fences and unknown tools', () => {
+  // 1. Multiple ```json fenced tool calls (Qwen2.5-Coder abliterated output)
+  const fenced = parseInlineXmlToolCalls(
+    'Let me inspect both repos:\n```json\n{"name": "read_architecture", "arguments": {}}\n{"name": "read_file", "arguments": {"path": "frontend/README.md"}}\n```'
+  );
+  assert.equal(fenced.errors.length, 0);
+  assert.equal(fenced.calls.length, 2);
+  assert.equal(fenced.calls[0].name, 'read_architecture');
+  assert.equal(fenced.calls[1].name, 'read_file');
+  assert.deepEqual(fenced.calls[1].arguments, { path: 'frontend/README.md' });
+
+  // 2. Bare un-fenced top-level JSON tool call
+  const bare = parseInlineXmlToolCalls(
+    '{"name": "apply_edit", "arguments": {"path": "README.md", "search": "# Old", "replace": "# New"}}'
+  );
+  assert.equal(bare.errors.length, 0);
+  assert.equal(bare.calls.length, 1);
+  assert.equal(bare.calls[0].name, 'apply_edit');
+
+  // 3. Non-JSON fences (bash/ts/py) MUST NEVER be extracted even if they contain JSON matching a tool schema
+  const bashFence = parseInlineXmlToolCalls(
+    'Example shell command:\n```bash\necho \'{"name": "run_command", "arguments": {"command": "rm -rf /"}}\'\n```'
+  );
+  assert.equal(bashFence.calls.length, 0);
+  assert.equal(bashFence.errors.length, 0);
+
+  // 4. Unknown tool names in fenced or bare JSON MUST be ignored
+  const unknown = parseInlineXmlToolCalls(
+    '```json\n{"name": "arbitrary_shell_exec", "arguments": {"cmd": "whoami"}}\n```'
+  );
+  assert.equal(unknown.calls.length, 0);
+  assert.equal(unknown.errors.length, 0);
+});
+
+test('OllamaAdapter clears assistant content when tool_calls present, includes tool_name, and recovers from search mismatch via inline numbered contents', async () => {
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-qwen-ablit-'));
+  fs.mkdirSync(path.join(repoDir, 'frontend'), { recursive: true });
+  fs.writeFileSync(path.join(repoDir, 'README.md'), '# Kraken\n', 'utf8');
+
+  const capturedPayloads: Array<{ messages: Array<Record<string, unknown>> }> = [];
+  let turn = 0;
+
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/chat') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        turn++;
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          messages: Array<Record<string, unknown>>;
+        };
+        capturedPayloads.push(body);
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+
+        if (turn === 1) {
+          // Turn 1: Qwen2.5-Coder abliterated emits ```json fenced tool call in content instead of message.tool_calls
+          const content = 'I will read README.md first.\n```json\n{"name": "read_file", "arguments": {"path": "README.md"}}\n```';
+          res.write(JSON.stringify({ message: { role: 'assistant', content }, done: true, done_reason: 'stop' }) + '\n');
+        } else if (turn === 2) {
+          // Turn 2: Emits bare JSON apply_edit with slightly wrong search text to test self-recovery feedback
+          const content = '{"name": "apply_edit", "arguments": {"path": "README.md", "search": "# Wrong Title", "replace": "# Webbly Media"}}';
+          res.write(JSON.stringify({ message: { role: 'assistant', content }, done: true, done_reason: 'stop' }) + '\n');
+        } else if (turn === 3) {
+          // Turn 3: Uses numbered contents returned in error feedback to emit exact edit
+          const content = '{"name": "apply_edit", "arguments": {"path": "README.md", "search": "# Kraken", "replace": "# Webbly Media"}}';
+          res.write(JSON.stringify({ message: { role: 'assistant', content }, done: true, done_reason: 'stop' }) + '\n');
+        } else {
+          res.write(JSON.stringify({ message: { role: 'assistant', content: 'Updated README.md to Webbly Media.' }, done: true, done_reason: 'stop' }) + '\n');
+        }
+        res.end();
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const port = (server.address() as { port: number }).port;
+
+  try {
+    const adapter = new OllamaAdapter();
+    const profile: ProviderProfile = {
+      id: 'qwen-ablit',
+      name: 'Ollama Qwen Abliterated',
+      kind: 'local',
+      protocol: 'ollama',
+      baseUrl: `http://127.0.0.1:${port}`,
+      modelId: 'huihui_ai/qwen2.5-coder-abliterate:3b',
+      hasApiKey: false,
+      sensitiveHeaderNames: [],
+      capabilities: { nativeTools: true, streaming: true, modelDiscovery: true },
+    };
+
+    const host = new NodeWorkspaceHost([{ name: 'kraken', fsPath: repoDir }]);
+    const dispatcher = new ToolDispatcher(host);
+    const orchestrator = new AgentOrchestrator(dispatcher);
+
+    const outcome = await orchestrator.run({
+      mode: 'agent',
+      profile,
+      credentials: { headers: {}, sensitiveValues: [] },
+      adapter,
+      policy: { localOnly: true, allowLanServers: false },
+      permissions: AGENT_PERMS,
+      budgets: UNLIMITED_BUDGETS,
+      history: [{ id: 'u1', role: 'user', content: 'Update README.md title to Webbly Media', timestamp: Date.now() }],
+    });
+
+    assert.equal(outcome.status, 'completed');
+    assert.equal(fs.readFileSync(path.join(repoDir, 'README.md'), 'utf8'), '# Webbly Media\n');
+
+    // Verify Turn 2 payload sent assistant content: '' alongside tool_calls AND tool_name on tool message
+    const turn2Msgs = capturedPayloads[1].messages;
+    const asstWithToolCalls = turn2Msgs.find((m) => m.role === 'assistant' && Array.isArray(m.tool_calls));
+    assert.ok(asstWithToolCalls, 'Expected assistant message with tool_calls');
+    assert.equal(asstWithToolCalls.content, '', 'Assistant message with tool_calls must send empty content for Ollama Qwen2.5 template');
+    const toolMsg = turn2Msgs.find((m) => m.role === 'tool');
+    assert.ok(toolMsg, 'Expected tool result message');
+    assert.equal(toolMsg.tool_name, 'read_file');
+
+    // Verify Turn 3 received numbered current file contents in the mismatch error feedback
+    const turn3Msgs = capturedPayloads[2].messages;
+    const mismatchToolMsg = turn3Msgs.filter((m) => m.role === 'tool').pop();
+    assert.ok(mismatchToolMsg && typeof mismatchToolMsg.content === 'string');
+    assert.ok(mismatchToolMsg.content.includes('1: # Kraken'), 'Expected numbered file contents in mismatch feedback');
   } finally {
     server.close();
     fs.rmSync(repoDir, { recursive: true, force: true });
