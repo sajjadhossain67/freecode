@@ -58,9 +58,11 @@ interface OllamaChunk {
 function mapMessagesToOllama(messages: ChatMessage[]): OllamaMessage[] {
   return messages.map((m) => {
     if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
+      // Ollama's Qwen2.5-Coder Go template uses `if .Content ... else if .ToolCalls`;
+      // leaving content empty ensures .ToolCalls is always rendered into conversation history.
       return {
         role: 'assistant',
-        content: m.content ?? '',
+        content: '',
         tool_calls: m.toolCalls.map((tc) => ({
           function: {
             name: tc.name,

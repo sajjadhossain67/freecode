@@ -6,7 +6,14 @@ import { ToolCall } from '../types';
  * Never executes prose or fenced code blocks as shell commands.
  */
 export const TEXT_ONLY_PROPOSAL_SCHEMA_DOC = `
-When proposing a file edit without native tool calling, output a single fenced block labeled \`zcode-proposal\` containing strict JSON matching this schema:
+Native tool calling is disabled for this endpoint. To inspect or edit workspace files, emit an explicit \`<tool_call>\` JSON block (for reading/searching/editing) OR a \`zcode-proposal\` JSON block (for proposing edits):
+
+Example tool call:
+<tool_call>
+{"name": "read_file", "arguments": {"path": "README.md"}}
+</tool_call>
+
+Example edit proposal:
 \`\`\`zcode-proposal
 {
   "zcode_proposal": {
@@ -18,10 +25,10 @@ When proposing a file edit without native tool calling, output a single fenced b
   }
 }
 \`\`\`
+Available tools (subject to active mode): read_architecture, list_files, search_text, read_file, inspect_git_changes, propose_edit, apply_edit, create_file.
 Rules:
-- Only "propose_edit" is accepted in text-only proposal mode.
 - "path" must be a non-empty relative path inside the workspace (no ".." traversal).
-- Provide either ("search" AND "replace") or "newContent" (string).
+- For edits, provide ("search" AND "replace"), "edits", or "newContent".
 - Ordinary prose and code blocks are never executed as commands or edits.
 `.trim();
 
@@ -189,11 +196,73 @@ export function parseTextOnlyEditProposal(responseText: string): ParsedTextPropo
   };
 }
 
+const KNOWN_TOOL_NAMES = new Set([
+  'read_architecture',
+  'list_files',
+  'search_text',
+  'read_file',
+  'read_diagnostics',
+  'inspect_git_changes',
+  'read_command_result',
+  'propose_edit',
+  'apply_edit',
+  'create_file',
+  'rename_file',
+  'delete_file',
+  'run_command',
+]);
+
+/**
+ * Extracts balanced top-level JSON objects `{ ... }` from a string (handling multiple
+ * consecutive JSON objects inside one fenced block, e.g. Qwen2.5-Coder output).
+ */
+function extractBalancedJsonObjects(text: string): string[] {
+  const results: string[] = [];
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let start = -1;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0 && start !== -1) {
+        results.push(text.slice(start, i + 1));
+        start = -1;
+      } else if (depth < 0) {
+        depth = 0;
+        start = -1;
+      }
+    }
+  }
+  return results;
+}
+
 /**
  * Extracts explicit `<tool_call>{"name": "...", "arguments": {...}}</tool_call>` XML blocks
- * emitted in plain text by local GGUF / abliterated models (e.g. Qwen2.5-Coder / Qwen3 / Hermes)
- * when the runtime's chat template does not parse them into structured `message.tool_calls`.
- * Strictly requires valid JSON with string `name` and object `arguments` (never executes prose or bash fences).
+ * OR ` ```json ` fenced tool-call JSON objects whose `"name"` matches a known Z Code tool
+ * (emitted by local GGUF / abliterated models like Qwen2.5-Coder when Ollama does not
+ * parse them into structured `message.tool_calls`).
+ * Strictly requires valid JSON with a known tool `name` and object `arguments`;
+ * never executes prose or non-JSON code fences (e.g. bash/sh/js/py).
  */
 export function parseInlineXmlToolCalls(responseText: string): {
   calls: ToolCall[];
@@ -201,44 +270,107 @@ export function parseInlineXmlToolCalls(responseText: string): {
 } {
   const calls: ToolCall[] = [];
   const errors: Array<{ id: string; name: string; error: string }> = [];
-  const regex = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
-  const matches = Array.from(responseText.matchAll(regex));
 
-  for (const m of matches) {
-    const raw = m[1].trim();
-    const id = `xml_call_${crypto.randomBytes(4).toString('hex')}`;
+  const tryAcceptObject = (raw: string, strictXml: boolean) => {
+    const id = `inline_call_${crypto.randomBytes(4).toString('hex')}`;
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
-      errors.push({
-        id,
-        name: '(malformed)',
-        error: `Invalid JSON inside <tool_call>: ${err instanceof Error ? err.message : String(err)}`,
-      });
-      continue;
+      if (strictXml) {
+        errors.push({
+          id,
+          name: '(malformed)',
+          error: `Invalid JSON inside <tool_call>: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+      return;
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      errors.push({ id, name: '(invalid)', error: '<tool_call> body must be a JSON object.' });
-      continue;
+      if (strictXml) {
+        errors.push({ id, name: '(invalid)', error: '<tool_call> body must be a JSON object.' });
+      }
+      return;
     }
     const obj = parsed as Record<string, unknown>;
-    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
-    const rawArgs = obj.arguments ?? obj.parameters ?? obj.args ?? {};
+    // Support both {"name": ..., "arguments": ...} and {"function": {"name": ..., "arguments": ...}}
+    const fnObj =
+      obj.function && typeof obj.function === 'object' && !Array.isArray(obj.function)
+        ? (obj.function as Record<string, unknown>)
+        : obj;
+    const name = typeof fnObj.name === 'string' ? fnObj.name.trim() : '';
+    const rawArgs = fnObj.arguments ?? fnObj.parameters ?? fnObj.args;
+
     if (!name) {
-      errors.push({ id, name: '(missing)', error: '<tool_call> is missing a "name" string.' });
-      continue;
+      if (strictXml) {
+        errors.push({ id, name: '(missing)', error: '<tool_call> is missing a "name" string.' });
+      }
+      return;
     }
-    if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
-      errors.push({ id, name, error: `<tool_call> arguments for "${name}" must be a JSON object.` });
-      continue;
+    // For fenced JSON (non-XML), ONLY accept exact known Z Code tool names with explicit arguments object
+    if (!strictXml && (!KNOWN_TOOL_NAMES.has(name) || rawArgs === undefined)) {
+      return;
     }
+
+    let argsObj: Record<string, unknown> = {};
+    if (typeof rawArgs === 'string') {
+      try {
+        const parsedArgs = JSON.parse(rawArgs);
+        if (!parsedArgs || typeof parsedArgs !== 'object' || Array.isArray(parsedArgs)) {
+          errors.push({ id, name, error: `Tool arguments for "${name}" must be a JSON object.` });
+          return;
+        }
+        argsObj = parsedArgs as Record<string, unknown>;
+      } catch (err) {
+        errors.push({
+          id,
+          name,
+          error: `Malformed JSON arguments for "${name}": ${err instanceof Error ? err.message : String(err)}`,
+        });
+        return;
+      }
+    } else if (rawArgs !== undefined) {
+      if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+        errors.push({ id, name, error: `Tool arguments for "${name}" must be a JSON object.` });
+        return;
+      }
+      argsObj = rawArgs as Record<string, unknown>;
+    }
+
     calls.push({
       id,
       name,
-      arguments: rawArgs as Record<string, unknown>,
-      rawArguments: JSON.stringify(rawArgs),
+      arguments: argsObj,
+      rawArguments: JSON.stringify(argsObj),
     });
+  };
+
+  // 1. Explicit <tool_call>...</tool_call> blocks
+  const xmlRegex = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  for (const m of responseText.matchAll(xmlRegex)) {
+    const inner = m[1].trim();
+    const objs = extractBalancedJsonObjects(inner);
+    if (objs.length > 0) {
+      for (const o of objs) tryAcceptObject(o, true);
+    } else {
+      tryAcceptObject(inner, true);
+    }
+  }
+
+  // 2. Fallback: ```json / ```tool_call fenced blocks containing known Z Code tool call JSON objects
+  if (calls.length === 0 && errors.length === 0) {
+    const jsonFenceRegex = /```(?:json|tool_call)?\s*\r?\n([\s\S]*?)```/gi;
+    for (const m of responseText.matchAll(jsonFenceRegex)) {
+      const fenceHeader = m[0].slice(0, m[0].indexOf('\n')).trim().toLowerCase();
+      // Never parse non-JSON code fences like ```bash, ```sh, ```ts, ```js, ```py
+      if (fenceHeader !== '```' && fenceHeader !== '```json' && fenceHeader !== '```tool_call') {
+        continue;
+      }
+      const objs = extractBalancedJsonObjects(m[1]);
+      for (const o of objs) {
+        tryAcceptObject(o, false);
+      }
+    }
   }
 
   return { calls, errors };

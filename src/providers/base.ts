@@ -75,6 +75,17 @@ export function classifyHttpError(
   if (statusCode === 401 || statusCode === 403 || lower.includes('invalid api key') || lower.includes('unauthorized') || lower.includes('authentication')) {
     code = 'auth_failed';
   } else if (
+    lower.includes('does not support tools') ||
+    lower.includes('support tool use') ||
+    lower.includes('supports tool use') ||
+    lower.includes('tool use is not supported') ||
+    lower.includes('tools are not supported') ||
+    lower.includes('tool calling is not') ||
+    lower.includes('function calling is not') ||
+    lower.includes('does not support function')
+  ) {
+    code = 'unsupported_capability';
+  } else if (
     statusCode === 404 ||
     lower.includes('model not found') ||
     lower.includes('not_found') ||
@@ -94,13 +105,6 @@ export function classifyHttpError(
     lower.includes('exceeds the maximum')
   ) {
     code = 'context_overflow';
-  } else if (
-    lower.includes('does not support tools') ||
-    lower.includes('tool use is not supported') ||
-    lower.includes('tools are not supported') ||
-    lower.includes('function calling is not')
-  ) {
-    code = 'unsupported_capability';
   } else if (statusCode >= 500) {
     code = 'unknown';
     retryable = true;

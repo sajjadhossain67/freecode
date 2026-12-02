@@ -5,6 +5,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { OllamaAdapter } from '../../src/providers/ollama';
+import { OpenAICompatibleAdapter } from '../../src/providers/openai';
+import { classifyHttpError } from '../../src/providers/base';
 import { NodeWorkspaceHost, summarizeWorkspaceArchitecture, ToolDispatcher } from '../../src/tools/workspaceTools';
 import { AgentOrchestrator } from '../../src/agent/orchestrator';
 import { ProviderProfile } from '../../src/types';
@@ -252,6 +254,71 @@ test('Code editing supports atomic multi-hunk edits, trailing-whitespace toleran
       'export const a = 10;\r\nexport const b = 20;\r\nexport const c = 300;\r\nexport const d = 4;\r\n'
     );
   } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('OpenRouter HTTP 404 "No endpoints found that support tool use" classifies as unsupported_capability and auto-retries without tools', async () => {
+  const classified = classifyHttpError(
+    404,
+    JSON.stringify({ error: { message: 'No endpoints found that support tool use. Try disabling "read_architecture".' } }),
+    { host: 'openrouter.ai', modelId: 'cognitivecomputations/dolphin-mistral-24b-venice-edition', protocol: 'openai-compatible' }
+  );
+  assert.equal(classified.code, 'unsupported_capability');
+
+  let attempts = 0;
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      attempts++;
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { tools?: unknown[] };
+      if (body.tools && body.tools.length > 0) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'No endpoints found that support tool use. Try disabling "read_architecture".' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Hello! Working without native tools.' }, finish_reason: 'stop' }] })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+  });
+
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const port = (server.address() as { port: number }).port;
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-or-fallback-'));
+
+  try {
+    const host = new NodeWorkspaceHost([{ name: 'repo', fsPath: repoDir }]);
+    const orchestrator = new AgentOrchestrator(new ToolDispatcher(host));
+    const outcome = await orchestrator.run({
+      mode: 'ask',
+      profile: {
+        id: 'or-dolphin',
+        name: 'OpenRouter Dolphin',
+        kind: 'remote',
+        protocol: 'openai-compatible',
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        modelId: 'cognitivecomputations/dolphin-mistral-24b-venice-edition',
+        hasApiKey: true,
+        sensitiveHeaderNames: [],
+        capabilities: { nativeTools: true, streaming: true, modelDiscovery: true },
+      },
+      credentials: { apiKey: 'sk-or-test', headers: {}, sensitiveValues: ['sk-or-test'] },
+      adapter: new OpenAICompatibleAdapter(),
+      policy: { localOnly: false, allowLanServers: false },
+      permissions: AGENT_PERMS,
+      budgets: UNLIMITED_BUDGETS,
+      history: [{ id: 'u1', role: 'user', content: 'hi', timestamp: Date.now() }],
+    });
+
+    assert.equal(outcome.status, 'completed');
+    assert.equal(attempts, 2, 'Expected immediate retry without native tools');
+    const reply = outcome.newMessages.find((m) => m.role === 'assistant')?.content ?? '';
+    assert.ok(reply.includes('Working without native tools.'));
+  } finally {
+    server.close();
     fs.rmSync(repoDir, { recursive: true, force: true });
   }
 });

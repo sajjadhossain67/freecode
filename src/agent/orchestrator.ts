@@ -432,8 +432,14 @@ export class AgentOrchestrator {
           }
         }
 
-        // Fallback extraction for local GGUF/abliterated models that emit <tool_call>{...}</tool_call> in text
-        if (assembledCalls.length === 0 && malformedCallErrors.length === 0 && assistantText.includes('<tool_call>')) {
+        // Fallback extraction for local GGUF/abliterated models that emit <tool_call>{...}</tool_call>
+        // or ```json {"name": "<known_tool>", "arguments": {...}} ``` blocks in text
+        if (
+          assembledCalls.length === 0 &&
+          malformedCallErrors.length === 0 &&
+          (assistantText.includes('<tool_call>') ||
+            (assistantText.includes('"name"') && assistantText.includes('"arguments"')))
+        ) {
           const xmlParsed = parseInlineXmlToolCalls(assistantText);
           assembledCalls.push(...xmlParsed.calls);
           malformedCallErrors.push(...xmlParsed.errors);
