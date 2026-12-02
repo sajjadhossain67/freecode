@@ -71,7 +71,7 @@ let formState: {
   modelDiscovery: true,
   contextWindowTokens: '',
   responseBudgetTokens: '',
-  requestTimeoutMs: '120000',
+  requestTimeoutMs: '0',
   temperature: '',
   topP: '',
 };
@@ -227,7 +227,7 @@ function loadProfileIntoForm(profile: ProviderProfile): void {
     modelDiscovery: profile.capabilityOverrides?.modelDiscovery ?? profile.capabilities.modelDiscovery,
     contextWindowTokens: profile.contextWindowTokens ? String(profile.contextWindowTokens) : '',
     responseBudgetTokens: profile.responseBudgetTokens ? String(profile.responseBudgetTokens) : '',
-    requestTimeoutMs: String(profile.requestTimeoutMs ?? 120000),
+    requestTimeoutMs: String(profile.requestTimeoutMs ?? (profile.kind === 'local' ? 0 : 300000)),
     temperature: profile.sampling?.temperature !== undefined ? String(profile.sampling.temperature) : '',
     topP: profile.sampling?.topP !== undefined ? String(profile.sampling.topP) : '',
   };
@@ -264,7 +264,7 @@ function buildFormPayload(completeSetup = false): SaveProfilePayload {
     },
     contextWindowTokens: numOrUndef(formState.contextWindowTokens),
     responseBudgetTokens: numOrUndef(formState.responseBudgetTokens),
-    requestTimeoutMs: numOrUndef(formState.requestTimeoutMs) ?? 120000,
+    requestTimeoutMs: numOrUndef(formState.requestTimeoutMs) ?? (formState.stepKind === 'local' ? 0 : 300000),
     sampling: {
       temperature: numOrUndef(formState.temperature),
       topP: numOrUndef(formState.topP),
@@ -486,8 +486,8 @@ function renderSetupOrProfiles(isSetup: boolean): string {
               </div>
               <div class="zc-grid-2">
                 <div class="zc-field">
-                  <label for="zc-timeout">Request Timeout (ms)</label>
-                  <input id="zc-timeout" class="zc-input zc-mono" type="number" value="${escapeHtml(formState.requestTimeoutMs)}" />
+                  <label for="zc-timeout">Request Timeout (ms, 0 = unlimited)</label>
+                  <input id="zc-timeout" class="zc-input zc-mono" type="number" min="0" value="${escapeHtml(formState.requestTimeoutMs)}" placeholder="0 (unlimited)" />
                 </div>
                 <div class="zc-grid-2">
                   <div class="zc-field">
@@ -961,7 +961,13 @@ function renderChatView(): string {
             : ''
         }
         <div class="zc-composer-box">
-          <textarea id="zc-prompt" rows="3" placeholder="Ask about architecture, attach a PRD, or delegate multi-repo edits… (Enter to send)" ${
+          <textarea id="zc-prompt" rows="3" placeholder="${
+            conv.mode === 'ask'
+              ? 'Ask about architecture or code (read-only — switch to Agent mode to edit files)…'
+              : conv.mode === 'plan'
+              ? 'Describe your goal or attach a PRD to draft an implementation plan…'
+              : 'Describe edits, refactors, or commands to run across your workspace (Enter to send)…'
+          }" ${
             state.isStreaming ? 'disabled' : ''
           }>${escapeHtml(conv.draft ?? '')}</textarea>
           <div class="zc-row-between">

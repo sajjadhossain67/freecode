@@ -145,7 +145,7 @@ export function createProfileFromPreset(
     capabilityOverrides: overrides.capabilityOverrides,
     contextWindowTokens: overrides.contextWindowTokens ?? preset.defaultCapabilities.contextWindow,
     responseBudgetTokens: overrides.responseBudgetTokens,
-    requestTimeoutMs: overrides.requestTimeoutMs ?? 120_000,
+    requestTimeoutMs: overrides.requestTimeoutMs ?? ((overrides.kind ?? preset.kind) === 'local' ? 0 : 300_000),
     sampling: overrides.sampling,
   };
 }

@@ -587,7 +587,10 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
       capabilityOverrides: payload.capabilityOverrides ?? base.capabilityOverrides,
       contextWindowTokens: payload.contextWindowTokens ?? base.contextWindowTokens,
       responseBudgetTokens: payload.responseBudgetTokens ?? base.responseBudgetTokens,
-      requestTimeoutMs: payload.requestTimeoutMs ?? base.requestTimeoutMs ?? 120_000,
+      requestTimeoutMs:
+        payload.requestTimeoutMs !== undefined
+          ? payload.requestTimeoutMs
+          : base.requestTimeoutMs ?? (payload.kind === 'local' ? 0 : 300_000),
       sampling: payload.sampling ?? base.sampling,
       customHeaders: payload.customHeaders ?? base.customHeaders,
     };

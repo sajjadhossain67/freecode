@@ -117,11 +117,15 @@ export class OllamaAdapter implements ProviderAdapter {
       headers['Authorization'] = `Bearer ${request.credentials.apiKey}`;
     }
 
+    const discoveryTimeout =
+      request.profile.requestTimeoutMs && request.profile.requestTimeoutMs > 0
+        ? Math.min(request.profile.requestTimeoutMs, 30_000)
+        : 30_000;
     const res = await requestStream({
       url,
       method: 'GET',
       headers,
-      timeoutMs: Math.min(request.profile.requestTimeoutMs ?? 30_000, 30_000),
+      timeoutMs: discoveryTimeout,
       signal: request.signal,
       policy: request.policy,
       profileAllowLan: request.profile.allowLan,
@@ -136,7 +140,7 @@ export class OllamaAdapter implements ProviderAdapter {
           url: fallbackUrl,
           method: 'GET',
           headers,
-          timeoutMs: Math.min(request.profile.requestTimeoutMs ?? 30_000, 30_000),
+          timeoutMs: discoveryTimeout,
           signal: request.signal,
           policy: request.policy,
           profileAllowLan: request.profile.allowLan,
@@ -219,7 +223,7 @@ export class OllamaAdapter implements ProviderAdapter {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
-        timeoutMs: request.profile.requestTimeoutMs ?? 120_000,
+        timeoutMs: request.profile.requestTimeoutMs ?? (request.profile.kind === 'local' ? 0 : 300_000),
         signal: request.signal,
         policy: request.policy,
         profileAllowLan: request.profile.allowLan,

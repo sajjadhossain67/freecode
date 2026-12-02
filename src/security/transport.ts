@@ -393,21 +393,24 @@ function executeSingleRequest(
       );
     };
 
-    const timer = setTimeout(() => {
-      req.destroy(new Error('Request timed out'));
-      finish(() =>
-        reject(
-          new TransportError(
-            'timeout',
-            `Request to ${target.url.host} timed out after ${opts.timeoutMs} ms.`,
-            { host: target.url.host, retryable: true }
-          )
-        )
-      );
-    }, opts.timeoutMs);
+    const timer =
+      opts.timeoutMs > 0
+        ? setTimeout(() => {
+            req.destroy(new Error('Request timed out'));
+            finish(() =>
+              reject(
+                new TransportError(
+                  'timeout',
+                  `Request to ${target.url.host} timed out after ${opts.timeoutMs} ms. For local models with large prompts, set Request Timeout to 0 (unlimited) in Providers → Capabilities.`,
+                  { host: target.url.host, retryable: true }
+                )
+              )
+            );
+          }, opts.timeoutMs)
+        : undefined;
 
     const cleanup = () => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       if (opts.signal) {
         opts.signal.removeEventListener('abort', onAbort);
       }
