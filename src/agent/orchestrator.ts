@@ -17,7 +17,7 @@ import {
 import { getEffectiveCapabilities, ProviderAdapter } from '../providers/base';
 import { formatDestinationHost } from '../security/transport';
 import { getToolDefinitions, ToolDispatchCallbacks, ToolDispatcher } from '../tools/workspaceTools';
-import { parseInlineXmlToolCalls, parseTextOnlyEditProposal, TEXT_ONLY_PROPOSAL_SCHEMA_DOC } from './structuredFallback';
+import { getTextOnlySchemaDoc, parseInlineXmlToolCalls, parseTextOnlyEditProposal } from './structuredFallback';
 
 export interface AgentRunInput {
   mode: AgentMode;
@@ -98,7 +98,7 @@ export function buildSystemPrompt(opts: {
   if (!opts.nativeTools) {
     parts.push(
       'Native tool calling is disabled for this model profile. Do not emit raw shell commands expecting auto-execution.',
-      TEXT_ONLY_PROPOSAL_SCHEMA_DOC
+      getTextOnlySchemaDoc(opts.mode)
     );
   }
 
@@ -194,6 +194,7 @@ export class AgentOrchestrator {
       ? getToolDefinitions(input.mode, input.permissions.workspaceTrusted)
       : undefined;
     let retriedWithoutTools = false;
+    let retriedAfterOverflow = false;
 
     const hasPrd = Boolean(input.attachments?.some((a) => a.kind === 'prd'));
     const makeSystemMsg = (useNativeTools: boolean): ChatMessage => ({
@@ -277,10 +278,14 @@ export class AgentOrchestrator {
         let finishReason: FinishReason = 'stop';
         let streamError: SerializedProviderError | undefined;
 
+        const outboundMessages = nativeTools
+          ? workingMessages
+          : mapMessagesForTextOnlyMode(workingMessages);
+
         for await (const ev of input.adapter.chat({
           profile: input.profile,
           credentials: input.credentials,
-          messages: workingMessages,
+          messages: outboundMessages,
           tools,
           stream: caps.streaming,
           policy: input.policy,
@@ -353,9 +358,21 @@ export class AgentOrchestrator {
             tools = undefined;
             workingMessages[0] = makeSystemMsg(false);
             callbacks.onStatus?.(
-              `${input.profile.modelId} does not support native tool calling — retrying in text-only structured edit mode…`
+              `${input.profile.modelId} does not support native tool calling — retrying in text-only tool/edit mode…`
             );
             continue;
+          }
+
+          if (streamError.code === 'context_overflow' && !retriedAfterOverflow) {
+            const reduced = shrinkMessagesForContextOverflow(workingMessages);
+            if (reduced.shrunk) {
+              retriedAfterOverflow = true;
+              workingMessages.splice(0, workingMessages.length, ...reduced.messages);
+              callbacks.onStatus?.(
+                `Prompt exceeded ${input.profile.modelId}'s context window — compacted large tool outputs/history and retrying…`
+              );
+              continue;
+            }
           }
 
           const errMsg: ChatMessage = {
@@ -438,7 +455,10 @@ export class AgentOrchestrator {
           assembledCalls.length === 0 &&
           malformedCallErrors.length === 0 &&
           (assistantText.includes('<tool_call>') ||
-            (assistantText.includes('"name"') && assistantText.includes('"arguments"')))
+            (assistantText.includes('"name"') &&
+              (assistantText.includes('"arguments"') ||
+                assistantText.includes('"parameters"') ||
+                assistantText.includes('"args"'))))
         ) {
           const xmlParsed = parseInlineXmlToolCalls(assistantText);
           assembledCalls.push(...xmlParsed.calls);
@@ -642,7 +662,7 @@ export class AgentOrchestrator {
             initialActivity.undoAvailable = true;
           }
           initialActivity.outputPreview =
-            result.content.length > 400 ? result.content.slice(0, 400) + '…' : result.content;
+            result.content.length > 1200 ? result.content.slice(0, 1200) + '…' : result.content;
           callbacks.onToolActivity?.({ ...initialActivity });
 
           const toolMsg: ChatMessage = {
@@ -732,4 +752,135 @@ function extractPathsFromArgs(args: Record<string, unknown>): string[] {
   if (typeof args.toPath === 'string' && args.toPath) paths.push(args.toPath);
   if (typeof args.cwd === 'string' && args.cwd) paths.push(args.cwd);
   return paths;
+}
+
+/**
+ * Converts conversation history (including `tool` messages and `assistant.toolCalls`) into
+ * clean plain-text `system` / `user` / `assistant` turns for text-only endpoints (such as
+ * OpenRouter Dolphin/Venice or local models without native tool support).
+ * Also merges consecutive same-role messages so strict alternating-role APIs (Mistral, Anthropic,
+ * Gemini) never fail with HTTP 400.
+ */
+export function mapMessagesForTextOnlyMode(messages: ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+
+  for (const m of messages) {
+    if (m.role === 'system') {
+      out.push({ ...m, toolCalls: undefined });
+      continue;
+    }
+
+    if (m.role === 'assistant') {
+      let text = m.content;
+      if (!text.trim() && m.toolCalls && m.toolCalls.length > 0) {
+        text = m.toolCalls
+          .map((tc) => `<tool_call>\n${JSON.stringify({ name: tc.name, arguments: tc.arguments })}\n</tool_call>`)
+          .join('\n');
+      }
+      const prev = out[out.length - 1];
+      if (prev && prev.role === 'assistant') {
+        prev.content = `${prev.content}\n\n${text}`.trim();
+      } else {
+        out.push({
+          id: m.id,
+          role: 'assistant',
+          content: text,
+          timestamp: m.timestamp,
+        });
+      }
+      continue;
+    }
+
+    const userText =
+      m.role === 'tool'
+        ? `[Tool Result: ${m.toolName ?? 'tool'}]\n${m.content}\n[/Tool Result]`
+        : m.content;
+
+    const prev = out[out.length - 1];
+    if (prev && prev.role === 'user') {
+      prev.content = `${prev.content}\n\n${userText}`;
+    } else {
+      out.push({
+        id: m.id,
+        role: 'user',
+        content: userText,
+        timestamp: m.timestamp,
+      });
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Emergency compaction when a remote/local provider rejects a request with `context_overflow`.
+ * Preserves the system prompt and latest user request, while trimming oversized tool results
+ * and collapsing older turns so the next request fits cleanly inside the model's window.
+ */
+export function shrinkMessagesForContextOverflow(
+  messages: ChatMessage[]
+): { shrunk: boolean; messages: ChatMessage[] } {
+  if (messages.length === 0) return { shrunk: false, messages };
+  const sys = messages[0].role === 'system' ? messages[0] : undefined;
+  const rest = sys ? messages.slice(1) : [...messages];
+
+  let shrunk = false;
+  // 1. First trim any oversized tool outputs (> 6000 chars) or older messages
+  const keepRecentCount = 6;
+  const older = rest.length > keepRecentCount ? rest.slice(0, rest.length - keepRecentCount) : [];
+  let recent = rest.length > keepRecentCount ? rest.slice(rest.length - keepRecentCount) : [...rest];
+
+  // Never orphan a leading tool message from its assistant tool_call
+  while (older.length > 0 && recent[0]?.role === 'tool') {
+    recent.unshift(older.pop()!);
+  }
+
+  const trimmedRecent = recent.map((m) => {
+    if (m.role === 'tool' && m.content.length > 6000) {
+      shrunk = true;
+      return {
+        ...m,
+        content:
+          m.content.slice(0, 6000) +
+          '\n...[tool output trimmed after model context overflow; call read_file with smaller startLine/endLine ranges]',
+      };
+    }
+    if (m.role !== 'system' && m.content.length > 24000) {
+      shrunk = true;
+      return {
+        ...m,
+        content:
+          m.content.slice(0, 12000) +
+          '\n\n...[middle omitted to fit model context window]...\n\n' +
+          m.content.slice(m.content.length - 10000),
+      };
+    }
+    return m;
+  });
+
+  const next: ChatMessage[] = [];
+  if (sys) {
+    const sysContent =
+      sys.content.length > 10000
+        ? (shrunk = true, sys.content.slice(0, 10000) + '\n...[workspace summary truncated for model context window]')
+        : sys.content;
+    next.push({ ...sys, content: sysContent });
+  }
+
+  if (older.length > 0) {
+    shrunk = true;
+    const summaryLines = older.map((m) => {
+      const snip = m.content.replace(/\s+/g, ' ').trim().slice(0, 140);
+      return `- ${m.role}${m.toolName ? `(${m.toolName})` : ''}: ${snip}${m.content.length > 140 ? '…' : ''}`;
+    });
+    next.push({
+      id: `ovf_${crypto.randomBytes(4).toString('hex')}`,
+      role: 'user',
+      content: `[Earlier conversation compacted due to model context limit]\n${summaryLines.join('\n').slice(0, 3000)}`,
+      timestamp: Date.now(),
+    });
+  }
+
+  next.push(...trimmedRecent);
+  return { shrunk, messages: next };
 }

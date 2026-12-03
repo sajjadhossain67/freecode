@@ -62,7 +62,8 @@ export type WebviewToHostMessage =
   | { type: 'acceptProposal'; proposalId: string }
   | { type: 'rejectProposal'; proposalId: string }
   | { type: 'undoLastEdit' }
-  | { type: 'openSettingsView'; open: boolean };
+  | { type: 'openSettingsView'; open: boolean }
+  | { type: 'openTextInEditor'; title: string; content: string; language?: string };
 
 export interface PendingApprovalUI {
   approvalId: string;
@@ -146,6 +147,7 @@ const ALLOWED_TYPES = new Set<WebviewToHostMessage['type']>([
   'rejectProposal',
   'undoLastEdit',
   'openSettingsView',
+  'openTextInEditor',
 ]);
 
 /**
@@ -217,6 +219,14 @@ export function validateWebviewMessage(raw: unknown): WebviewToHostMessage | und
     case 'openSettingsView':
       if (typeof msg.open !== 'boolean') return undefined;
       return { type: 'openSettingsView', open: msg.open };
+    case 'openTextInEditor':
+      if (typeof msg.title !== 'string' || typeof msg.content !== 'string') return undefined;
+      return {
+        type: 'openTextInEditor',
+        title: msg.title,
+        content: msg.content,
+        language: typeof msg.language === 'string' ? msg.language : undefined,
+      };
     default:
       return undefined;
   }

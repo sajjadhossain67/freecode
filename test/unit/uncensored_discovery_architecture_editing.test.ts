@@ -455,3 +455,233 @@ test('OllamaAdapter clears assistant content when tool_calls present, includes t
     fs.rmSync(repoDir, { recursive: true, force: true });
   }
 });
+
+test('Text-only OpenRouter model reads files across multiple turns without sending native tool_calls or role:tool', async () => {
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-textonly-read-'));
+  fs.mkdirSync(path.join(repoDir, 'kraken pay Frontend'), { recursive: true });
+  fs.writeFileSync(path.join(repoDir, 'kraken pay Frontend', 'README.md'), '# Kraken Pay Frontend\nNext.js app\n', 'utf8');
+
+  const capturedBodies: Array<{ tools?: unknown[]; messages: Array<Record<string, unknown>> }> = [];
+  let reqNum = 0;
+
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      reqNum++;
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        tools?: unknown[];
+        messages: Array<Record<string, unknown>>;
+      };
+      capturedBodies.push(body);
+
+      if (body.tools && body.tools.length > 0) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'No endpoints found that support tool use.' } }));
+        return;
+      }
+
+      // Enforce strict text-only / Mistral-style rules: NO role='tool' and NO tool_calls allowed!
+      for (const m of body.messages) {
+        if (m.role === 'tool' || 'tool_calls' in m) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'Tool role / tool_calls not supported by this endpoint.' } }));
+          return;
+        }
+      }
+
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (reqNum === 2) {
+        const reply = '<tool_call>\n{"name": "read_file", "arguments": {"path": "kraken pay Frontend/README.md"}}\n</tool_call>';
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: reply }, finish_reason: 'stop' }] })}\n\n`);
+      } else {
+        const lastUser = body.messages[body.messages.length - 1];
+        const sawContents = typeof lastUser?.content === 'string' && lastUser.content.includes('Next.js app');
+        const reply = sawContents ? 'The Frontend README describes a Next.js app.' : 'Could not see file contents.';
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: reply }, finish_reason: 'stop' }] })}\n\n`);
+      }
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+  });
+
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const port = (server.address() as { port: number }).port;
+
+  try {
+    const host = new NodeWorkspaceHost([{ name: 'kraken', fsPath: repoDir }]);
+    const orchestrator = new AgentOrchestrator(new ToolDispatcher(host));
+    const outcome = await orchestrator.run({
+      mode: 'ask',
+      profile: {
+        id: 'or-dolphin-read',
+        name: 'OpenRouter Dolphin',
+        kind: 'remote',
+        protocol: 'openai-compatible',
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        modelId: 'cognitivecomputations/dolphin-mistral-24b-venice-edition',
+        hasApiKey: true,
+        sensitiveHeaderNames: [],
+        capabilities: { nativeTools: true, streaming: true, modelDiscovery: true },
+      },
+      credentials: { apiKey: 'sk-or-test', headers: {}, sensitiveValues: ['sk-or-test'] },
+      adapter: new OpenAICompatibleAdapter(),
+      policy: { localOnly: false, allowLanServers: false },
+      permissions: { ...AGENT_PERMS, mode: 'ask' },
+      budgets: UNLIMITED_BUDGETS,
+      history: [{ id: 'u1', role: 'user', content: 'What framework does kraken pay Frontend use?', timestamp: Date.now() }],
+    });
+
+    assert.equal(outcome.status, 'completed');
+    assert.equal(reqNum, 3, 'Expected 404 fallback -> read_file call -> final answer');
+    const sysMsg = String(capturedBodies[1].messages[0].content ?? '');
+    assert.ok(!sysMsg.includes('```zcode-proposal'), 'Ask mode text-only prompt must not advertise edit proposals');
+    const finalReply = outcome.newMessages.filter((m) => m.role === 'assistant').pop()?.content ?? '';
+    assert.ok(finalReply.includes('Next.js app'), `Expected model to read file contents, got: ${finalReply}`);
+  } finally {
+    server.close();
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('read_file handles smart path lookup, directory listing, clean line-boundary pagination, and >5 MB chunked reads', async () => {
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-bigfile-'));
+  fs.mkdirSync(path.join(repoDir, 'kraken pay Frontend'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'kraken pay backend'), { recursive: true });
+  fs.writeFileSync(path.join(repoDir, 'kraken pay Frontend', 'README.md'), '# Frontend\nLine 2\n', 'utf8');
+  fs.writeFileSync(path.join(repoDir, 'kraken pay backend', 'README.md'), '# Backend\nLine 2\n', 'utf8');
+
+  // Create a 30 KB multi-line UTF-8 file to test line-boundary pagination
+  const mediumLines: string[] = [];
+  for (let i = 1; i <= 500; i++) {
+    mediumLines.push(`Row ${i}: café — ${'x'.repeat(55)}`);
+  }
+  fs.writeFileSync(path.join(repoDir, 'medium.log'), mediumLines.join('\n') + '\n', 'utf8');
+
+  // Create a 5.5 MB text file to verify >5 MB chunked streaming read succeeds
+  const bigChunk = 'Big log line payload 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\n'.repeat(1000);
+  const bigPath = path.join(repoDir, 'huge.log');
+  const fd = fs.openSync(bigPath, 'w');
+  for (let i = 0; i < 70; i++) {
+    fs.writeSync(fd, bigChunk);
+  }
+  fs.closeSync(fd);
+
+  try {
+    const host = new NodeWorkspaceHost([{ name: 'kraken', fsPath: repoDir }]);
+    const dispatcher = new ToolDispatcher(host);
+
+    // 1. Missing root README.md returns exact matching sub-repo suggestions
+    const missing = await dispatcher.execute(
+      { id: 'r1', name: 'read_file', arguments: { path: 'README.md' } },
+      AGENT_PERMS,
+      UNLIMITED_BUDGETS
+    );
+    assert.equal(missing.ok, false);
+    assert.ok(missing.content.includes('kraken pay Frontend/README.md'));
+    assert.ok(missing.content.includes('kraken pay backend/README.md'));
+
+    // 2. Case-insensitive exact relative path resolves seamlessly
+    const ciRead = await dispatcher.execute(
+      { id: 'r2', name: 'read_file', arguments: { path: 'kraken pay frontend/readme.md' } },
+      AGENT_PERMS,
+      UNLIMITED_BUDGETS
+    );
+    assert.equal(ciRead.ok, true, ciRead.content);
+    assert.ok(ciRead.content.includes('# Frontend'));
+
+    // 3. Passing a directory lists its contents instead of a bare error
+    const dirRead = await dispatcher.execute(
+      { id: 'r3', name: 'read_file', arguments: { path: 'kraken pay Frontend' } },
+      AGENT_PERMS,
+      UNLIMITED_BUDGETS
+    );
+    assert.equal(dirRead.ok, false);
+    assert.ok(dirRead.content.includes('kraken pay Frontend/README.md'));
+
+    // 4. Clean line-boundary truncation with nextStartLine hint & no broken UTF-8
+    const paged = await dispatcher.execute(
+      { id: 'r4', name: 'read_file', arguments: { path: 'medium.log' } },
+      AGENT_PERMS,
+      { ...UNLIMITED_BUDGETS, maxOutputBytes: 16_384 }
+    );
+    assert.equal(paged.ok, true);
+    assert.equal(paged.metadata?.truncated, true);
+    assert.ok(!paged.content.includes('\uFFFD'), 'Must never corrupt UTF-8 characters when truncating');
+    assert.ok(paged.content.includes('call read_file with startLine='));
+
+    // 5. Large >5 MB text file reads cleanly via offset/limit aliases
+    const hugeRead = await dispatcher.execute(
+      { id: 'r5', name: 'read_file', arguments: { path: 'huge.log', offset: 100, limit: 25 } },
+      AGENT_PERMS,
+      UNLIMITED_BUDGETS
+    );
+    assert.equal(hugeRead.ok, true, hugeRead.content);
+    assert.ok(hugeRead.content.includes('lines 100-124 of'));
+    assert.ok(hugeRead.content.includes('100: Big log line payload'));
+    assert.ok(hugeRead.content.includes('124: Big log line payload'));
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('AgentOrchestrator automatically compacts oversized tool output and recovers from provider context_overflow', async () => {
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-overflow-'));
+  const bigText = 'Line content '.repeat(3000) + '\n';
+  fs.writeFileSync(path.join(repoDir, 'big.txt'), bigText, 'utf8');
+
+  let attempts = 0;
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      attempts++;
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      if (attempts === 1 && rawBody.length > 25_000) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'This model maximum context length exceeded.' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Recovered after compacting huge prompt!' }, finish_reason: 'stop' }] })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+  });
+
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const port = (server.address() as { port: number }).port;
+
+  try {
+    const host = new NodeWorkspaceHost([{ name: 'repo', fsPath: repoDir }]);
+    const orchestrator = new AgentOrchestrator(new ToolDispatcher(host));
+    const outcome = await orchestrator.run({
+      mode: 'ask',
+      profile: {
+        id: 'ovf-test',
+        name: 'Overflow Test',
+        kind: 'remote',
+        protocol: 'openai-compatible',
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        modelId: 'small-ctx-model',
+        hasApiKey: false,
+        sensitiveHeaderNames: [],
+        capabilities: { nativeTools: false, streaming: true, modelDiscovery: false },
+      },
+      credentials: { headers: {}, sensitiveValues: [] },
+      adapter: new OpenAICompatibleAdapter(),
+      policy: { localOnly: false, allowLanServers: false },
+      permissions: { ...AGENT_PERMS, mode: 'ask' },
+      budgets: UNLIMITED_BUDGETS,
+      history: [{ id: 'u1', role: 'user', content: bigText, timestamp: Date.now() }],
+    });
+
+    assert.equal(outcome.status, 'completed');
+    assert.equal(attempts, 2, 'Expected automatic retry after context_overflow compaction');
+    const reply = outcome.newMessages.find((m) => m.role === 'assistant')?.content ?? '';
+    assert.ok(reply.includes('Recovered after compacting huge prompt!'));
+  } finally {
+    server.close();
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});

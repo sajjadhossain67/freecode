@@ -486,6 +486,15 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
       case 'openSettingsView':
         this.postMessage({ type: 'openView', view: msg.open ? 'profiles' : 'chat' });
         return;
+
+      case 'openTextInEditor': {
+        const doc = await vscode.workspace.openTextDocument({
+          language: msg.language ?? 'markdown',
+          content: msg.content,
+        });
+        await vscode.window.showTextDocument(doc, { preview: false });
+        return;
+      }
     }
   }
 

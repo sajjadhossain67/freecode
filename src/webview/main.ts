@@ -35,6 +35,10 @@ let connTestStartedAt: number | null = null;
 let discoveredModels: ModelInfo[] = [];
 let discoveryError: string | null = null;
 let elapsedTimer: number | null = null;
+let draftSaveTimer: number | null = null;
+let forceScrollToBottom = true;
+let codeBlockSeq = 0;
+const expandedMessages = new Set<string>();
 
 // Setup / profile editor form state
 let formState: {
@@ -122,10 +126,11 @@ function renderMarkdown(md: string): string {
 
   const withPlaceholders = md.replace(/```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g, (_m, lang, code) => {
     const idx = codeBlocks.length;
+    const blockId = `cb_${++codeBlockSeq}`;
     const safeLang = escapeHtml(lang || 'text');
     const safeCode = escapeHtml(code.replace(/\r?\n$/, ''));
     codeBlocks.push(
-      `<div class="zc-code-wrap"><div class="zc-code-head"><span>${safeLang}</span><button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-copy-code="${idx}">Copy</button></div><pre><code data-code-idx="${idx}">${safeCode}</code></pre></div>`
+      `<div class="zc-code-wrap"><div class="zc-code-head"><span>${safeLang}</span><span class="zc-row" style="gap:4px"><button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-wrap-code="${blockId}" title="Toggle line wrap">No-Wrap</button><button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-copy-code="${blockId}">Copy</button></span></div><pre id="pre-${blockId}"><code data-code-id="${blockId}">${safeCode}</code></pre></div>`
     );
     return placeholder(idx);
   });
@@ -764,12 +769,42 @@ function renderChatView(): string {
                   m.usage.authoritative ? 'provider' : 'est.'
                 })</span>`
               : '';
+            const lineCount = m.content ? m.content.split(/\r?\n/).length : 0;
+            const isLargeMsg = m.role !== 'tool' && (m.content.length > 1800 || lineCount > 26);
+            const isExpanded = expandedMessages.has(m.id);
+            const displayContent =
+              isLargeMsg && !isExpanded
+                ? m.content.split(/\r?\n/).slice(0, 20).join('\n').slice(0, 1200) + '\n…'
+                : m.content;
+            const sizeLabel =
+              m.content.length >= 1024
+                ? `${(m.content.length / 1024).toFixed(1)} KB`
+                : `${m.content.length} chars`;
             const body =
               m.role === 'tool'
-                ? `<details><summary style="cursor:pointer">Output (${m.content.length} chars)</summary><pre class="zc-diff zc-diff-plain">${escapeHtml(
-                    m.content
-                  )}</pre></details>`
-                : `<div class="zc-msg-body">${renderMarkdown(m.content)}</div>`;
+                ? `<details><summary style="cursor:pointer">Output (${sizeLabel} · ${lineCount} lines)</summary>
+                    <div class="zc-msg-actions" style="margin-top:6px;border-top:none;padding-top:0">
+                      <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-open-msg="${escapeHtml(m.id)}">Open in Editor</button>
+                      <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-copy-msg="${escapeHtml(m.id)}">Copy</button>
+                    </div>
+                    <pre class="zc-diff zc-diff-plain">${escapeHtml(m.content)}</pre>
+                  </details>`
+                : `<div class="zc-msg-body">${renderMarkdown(displayContent)}</div>
+                   ${
+                     isLargeMsg
+                       ? `<div class="zc-msg-actions">
+                            <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-toggle-expand="${escapeHtml(
+                              m.id
+                            )}">${isExpanded ? 'Collapse' : `Show All (${lineCount} lines · ${sizeLabel})`}</button>
+                            <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-open-msg="${escapeHtml(
+                              m.id
+                            )}">Open in Editor</button>
+                            <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-copy-msg="${escapeHtml(
+                              m.id
+                            )}">Copy</button>
+                          </div>`
+                       : ''
+                   }`;
             const errHtml = m.error
               ? `<div class="zc-banner zc-banner-error" style="margin-top:6px">${escapeHtml(m.error.code)}: ${escapeHtml(
                   m.error.message
@@ -979,6 +1014,11 @@ function renderChatView(): string {
               <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="git-diff" title="Attach Git status & diffs">+ Git</button>
             </div>
             <div class="zc-row" style="gap:5px">
+              <span id="zc-draft-size" class="zc-help">${
+                (conv.draft ?? '').length > 1000
+                  ? `${((conv.draft ?? '').length / 1024).toFixed(1)} KB`
+                  : ''
+              }</span>
               ${
                 !state.isStreaming && conv.messages.some((m) => m.role === 'user')
                   ? `<button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-regen-btn" title="Regenerate last response">↻</button>`
@@ -1001,6 +1041,15 @@ function render(): void {
     activeView = 'setup';
   }
 
+  // Capture existing thread scroll state so reading big text isn't interrupted by re-renders
+  const prevThread = document.getElementById('zc-thread');
+  const prevScrollTop = prevThread ? prevThread.scrollTop : 0;
+  const wasNearBottom = prevThread
+    ? prevThread.scrollHeight - prevThread.scrollTop - prevThread.clientHeight < 90
+    : true;
+
+  codeBlockSeq = 0;
+
   root.innerHTML =
     activeView === 'setup'
       ? renderSetupOrProfiles(true)
@@ -1012,7 +1061,14 @@ function render(): void {
 
   if (activeView === 'chat') {
     const thread = document.getElementById('zc-thread');
-    if (thread) thread.scrollTop = thread.scrollHeight;
+    if (thread) {
+      if (forceScrollToBottom || wasNearBottom) {
+        thread.scrollTop = thread.scrollHeight;
+      } else {
+        thread.scrollTop = prevScrollTop;
+      }
+      forceScrollToBottom = false;
+    }
   }
 
   manageElapsedTimer();
@@ -1351,9 +1407,55 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLButtonElement>('[data-copy-code]').forEach((btn) => {
     btn.onclick = () => {
-      const codeEl = document.querySelector(`[data-code-idx="${btn.dataset.copyCode}"]`);
+      const codeEl = document.querySelector(`[data-code-id="${btn.dataset.copyCode}"]`);
       if (codeEl && navigator.clipboard) {
         void navigator.clipboard.writeText(codeEl.textContent ?? '');
+        btn.textContent = 'Copied';
+        setTimeout(() => (btn.textContent = 'Copy'), 1200);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-wrap-code]').forEach((btn) => {
+    btn.onclick = () => {
+      const pre = document.getElementById(`pre-${btn.dataset.wrapCode}`);
+      if (!pre) return;
+      const nowrap = pre.classList.toggle('zc-pre-nowrap');
+      btn.textContent = nowrap ? 'Wrap' : 'No-Wrap';
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-toggle-expand]').forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.toggleExpand;
+      if (!id) return;
+      if (expandedMessages.has(id)) expandedMessages.delete(id);
+      else expandedMessages.add(id);
+      forceScrollToBottom = false;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-open-msg]').forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.openMsg;
+      const msg = state?.conversation.messages.find((m) => m.id === id);
+      if (!msg) return;
+      post({
+        type: 'openTextInEditor',
+        title: msg.role === 'tool' ? `Tool: ${msg.toolName ?? 'output'}` : `Z Code ${msg.role} message`,
+        content: msg.content,
+        language: msg.role === 'tool' ? 'plaintext' : 'markdown',
+      });
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-copy-msg]').forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.copyMsg;
+      const msg = state?.conversation.messages.find((m) => m.id === id);
+      if (msg && navigator.clipboard) {
+        void navigator.clipboard.writeText(msg.content);
         btn.textContent = 'Copied';
         setTimeout(() => (btn.textContent = 'Copy'), 1200);
       }
@@ -1376,12 +1478,27 @@ function bindEvents(): void {
     if (!promptEl) return;
     const text = promptEl.value.trim();
     if (!text) return;
+    if (draftSaveTimer !== null) {
+      window.clearTimeout(draftSaveTimer);
+      draftSaveTimer = null;
+    }
+    forceScrollToBottom = true;
     streamingTextById = {};
     post({ type: 'sendMessage', text });
   };
   if (sendBtn) sendBtn.onclick = doSend;
   if (promptEl) {
-    promptEl.oninput = () => post({ type: 'saveDraft', text: promptEl.value });
+    promptEl.oninput = () => {
+      const sizeEl = document.getElementById('zc-draft-size');
+      if (sizeEl) {
+        sizeEl.textContent = promptEl.value.length > 1000 ? `${(promptEl.value.length / 1024).toFixed(1)} KB` : '';
+      }
+      if (draftSaveTimer !== null) window.clearTimeout(draftSaveTimer);
+      draftSaveTimer = window.setTimeout(() => {
+        draftSaveTimer = null;
+        post({ type: 'saveDraft', text: promptEl.value });
+      }, 350);
+    };
     promptEl.onkeydown = (e) => {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();

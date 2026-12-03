@@ -1,19 +1,45 @@
 import * as crypto from 'node:crypto';
-import { ToolCall } from '../types';
+import { AgentMode, ToolCall } from '../types';
 
 /**
- * Documented strict JSON schema for text-only models (when native tool calling is unsupported or disabled).
+ * Mode-aware strict JSON schema instructions for text-only models
+ * (when native tool calling is unsupported or disabled).
  * Never executes prose or fenced code blocks as shell commands.
  */
-export const TEXT_ONLY_PROPOSAL_SCHEMA_DOC = `
-Native tool calling is disabled for this endpoint. To inspect or edit workspace files, emit an explicit \`<tool_call>\` JSON block (for reading/searching/editing) OR a \`zcode-proposal\` JSON block (for proposing edits):
+export function getTextOnlySchemaDoc(mode: AgentMode): string {
+  const readOnly = mode === 'ask' || mode === 'plan';
+  const baseReadDoc = `
+Native tool calling is disabled for this endpoint. To inspect workspace files or directories, emit one or more explicit \`<tool_call>\` JSON blocks and wait for the \`[Tool Result]\` response:
 
-Example tool call:
+Example — read a file (pass exact relative path; use startLine/endLine for large files):
 <tool_call>
 {"name": "read_file", "arguments": {"path": "README.md"}}
 </tool_call>
 
-Example edit proposal:
+Example — list files or search across repositories:
+<tool_call>
+{"name": "list_files", "arguments": {"path": ".", "maxDepth": 2}}
+</tool_call>
+<tool_call>
+{"name": "search_text", "arguments": {"query": "login"}}
+</tool_call>
+`.trim();
+
+  if (readOnly) {
+    return `${baseReadDoc}
+
+Available read-only tools in ${mode.toUpperCase()} mode: read_architecture, list_files, search_text, read_file, read_diagnostics, inspect_git_changes.
+Rules:
+- Read files using \`read_file\` before answering questions about their contents.
+- For large files, pass \`startLine\` and \`endLine\` to read specific sections.
+- "path" must be a non-empty relative path inside the workspace (no ".." traversal).
+- Do NOT emit propose_edit, apply_edit, create_file, or run_command in ${mode.toUpperCase()} mode.
+- Ordinary prose and code blocks are never executed as commands or edits.`;
+  }
+
+  return `${baseReadDoc}
+
+After reading the target file, propose or apply edits using either \`<tool_call>\` (with \`apply_edit\` / \`propose_edit\` / \`create_file\`) OR a \`zcode-proposal\` JSON block:
 \`\`\`zcode-proposal
 {
   "zcode_proposal": {
@@ -25,12 +51,16 @@ Example edit proposal:
   }
 }
 \`\`\`
-Available tools (subject to active mode): read_architecture, list_files, search_text, read_file, inspect_git_changes, propose_edit, apply_edit, create_file.
+Available tools in AGENT mode: read_architecture, list_files, search_text, read_file, read_diagnostics, inspect_git_changes, propose_edit, apply_edit, create_file.
 Rules:
+- Always call \`read_file\` on a file before editing it so your \`search\` text matches exact lines.
+- For large files, pass \`startLine\` and \`endLine\` to \`read_file\`.
 - "path" must be a non-empty relative path inside the workspace (no ".." traversal).
-- For edits, provide ("search" AND "replace"), "edits", or "newContent".
-- Ordinary prose and code blocks are never executed as commands or edits.
-`.trim();
+- For edits, provide ("search" AND "replace"), "edits", ("startLine" + "endLine" + "replace"), or "newContent".
+- Ordinary prose and code blocks are never executed as commands or edits.`;
+}
+
+export const TEXT_ONLY_PROPOSAL_SCHEMA_DOC = getTextOnlySchemaDoc('agent');
 
 export interface ParsedTextProposalResult {
   found: boolean;
@@ -376,9 +406,11 @@ export function parseInlineXmlToolCalls(responseText: string): {
   // 3. Fallback: bare top-level JSON tool call objects (outside any code fence, no XML tags)
   // matching exact known Z Code tool names. Strip all fenced blocks first so non-JSON fences
   // (e.g. ```bash, ```ts, ```py) can never be extracted as tool calls.
-  if (calls.length === 0 && errors.length === 0 && responseText.includes('"name"') && responseText.includes('"arguments"')) {
+  const hasArgKey = (s: string) =>
+    s.includes('"arguments"') || s.includes('"parameters"') || s.includes('"args"');
+  if (calls.length === 0 && errors.length === 0 && responseText.includes('"name"') && hasArgKey(responseText)) {
     const unfencedText = responseText.replace(/```[\s\S]*?```/g, '');
-    if (unfencedText.includes('"name"') && unfencedText.includes('"arguments"')) {
+    if (unfencedText.includes('"name"') && hasArgKey(unfencedText)) {
       const objs = extractBalancedJsonObjects(unfencedText);
       for (const o of objs) {
         tryAcceptObject(o, false);

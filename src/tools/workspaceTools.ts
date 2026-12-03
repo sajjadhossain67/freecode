@@ -2,6 +2,7 @@ import * as childProcess from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as readline from 'node:readline';
 import {
   AgentBudgets,
   AgentMode,
@@ -889,6 +890,120 @@ export class ToolDispatcher {
     };
   }
 
+  private async findMatchingWorkspaceFiles(
+    requestedPath: string,
+    rootName?: string
+  ): Promise<{ exactCaseInsensitive?: { root: WorkspaceRoot; relativePath: string }; suggestions: string[] }> {
+    const allRoots = this.host.getWorkspaceRoots();
+    const roots = rootName ? allRoots.filter((r) => r.name === rootName) : allRoots;
+    const normalizedReq = requestedPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '').toLowerCase();
+    const reqBase = path.posix.basename(normalizedReq);
+    const isMultiRoot = allRoots.length > 1;
+
+    const exactMatches: Array<{ root: WorkspaceRoot; relativePath: string }> = [];
+    const suffixMatches: string[] = [];
+    const baseMatches: string[] = [];
+
+    for (const root of roots) {
+      const { entries } = await this.bfsListDirectory(root, root.fsPath, 1500, 6);
+      for (const entry of entries) {
+        if (entry.endsWith('/')) continue;
+        const lower = entry.toLowerCase();
+        const display = isMultiRoot ? `${root.name}:${entry}` : entry;
+        if (lower === normalizedReq) {
+          exactMatches.push({ root, relativePath: entry });
+        } else if (lower.endsWith(`/${normalizedReq}`)) {
+          suffixMatches.push(display);
+        } else if (path.posix.basename(lower) === reqBase) {
+          baseMatches.push(display);
+        }
+      }
+    }
+
+    const suggestions = Array.from(new Set([...suffixMatches, ...baseMatches])).slice(0, 12);
+    return {
+      exactCaseInsensitive: exactMatches.length === 1 ? exactMatches[0] : undefined,
+      suggestions,
+    };
+  }
+
+  private async readLargeFileRange(
+    absolutePath: string,
+    startLine: number,
+    requestedEndLine: number | undefined,
+    maxBytes: number
+  ): Promise<{
+    selectedLines: string[];
+    actualEndLine: number;
+    totalLines: number;
+    truncated: boolean;
+    binary: boolean;
+    sizeBytes: number;
+  }> {
+    const stat = await fs.promises.stat(absolutePath);
+    // Sniff first 8 KB for binary bytes
+    const fd = await fs.promises.open(absolutePath, 'r');
+    try {
+      const sample = Buffer.alloc(Math.min(8192, stat.size));
+      const { bytesRead } = await fd.read(sample, 0, sample.length, 0);
+      if (isProbablyBinary(sample.subarray(0, bytesRead))) {
+        return {
+          selectedLines: [],
+          actualEndLine: startLine - 1,
+          totalLines: 0,
+          truncated: false,
+          binary: true,
+          sizeBytes: stat.size,
+        };
+      }
+    } finally {
+      await fd.close();
+    }
+
+    const targetEnd = requestedEndLine ? Math.max(startLine, requestedEndLine) : startLine + 499;
+    const selectedLines: string[] = [];
+    let currentLine = 0;
+    let accumulatedBytes = 0;
+    let actualEndLine = startLine - 1;
+    let truncated = false;
+
+    const stream = fs.createReadStream(absolutePath, { encoding: 'utf8' });
+    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+    try {
+      for await (const line of rl) {
+        currentLine++;
+        if (currentLine < startLine) continue;
+        if (currentLine <= targetEnd && !truncated) {
+          const formatted = `${currentLine}: ${line}`;
+          const lineBytes = Buffer.byteLength(formatted, 'utf8') + (selectedLines.length > 0 ? 1 : 0);
+          if (selectedLines.length > 0 && accumulatedBytes + lineBytes > maxBytes) {
+            truncated = true;
+          } else {
+            selectedLines.push(formatted);
+            accumulatedBytes += lineBytes;
+            actualEndLine = currentLine;
+          }
+        }
+      }
+    } finally {
+      rl.close();
+      stream.destroy();
+    }
+
+    if (actualEndLine < currentLine && !requestedEndLine) {
+      truncated = true;
+    }
+
+    return {
+      selectedLines,
+      actualEndLine,
+      totalLines: currentLine,
+      truncated,
+      binary: false,
+      sizeBytes: stat.size,
+    };
+  }
+
   private async handleReadFile(
     call: ToolCall,
     requiresApproval: boolean,
@@ -900,7 +1015,7 @@ export class ToolDispatcher {
       return { toolCallId: call.id, toolName: call.name, ok: false, content: 'Missing required argument "path".', error: 'Missing required argument "path".' };
     }
     const rootName = typeof call.arguments.root === 'string' ? call.arguments.root : undefined;
-    const resolved = resolveScopedPath(this.host.getWorkspaceRoots(), filePath, rootName);
+    let resolved = resolveScopedPath(this.host.getWorkspaceRoots(), filePath, rootName);
 
     const approval = await this.requestApproval(requiresApproval, callbacks, {
       toolName: call.name,
@@ -912,7 +1027,47 @@ export class ToolDispatcher {
       return { toolCallId: call.id, toolName: call.name, ok: false, content: approval.reason ?? 'User rejected read_file.', error: approval.reason };
     }
 
-    const open = await this.host.readOpenDocument(resolved.absolutePath);
+    let open = await this.host.readOpenDocument(resolved.absolutePath);
+    if (!open && !fs.existsSync(resolved.absolutePath)) {
+      // Smart recovery for casing mismatches or nested sub-repo filenames (e.g. README.md -> kraken pay Frontend/README.md)
+      const lookup = await this.findMatchingWorkspaceFiles(filePath, rootName);
+      if (lookup.exactCaseInsensitive) {
+        resolved = resolveScopedPath(
+          this.host.getWorkspaceRoots(),
+          lookup.exactCaseInsensitive.relativePath,
+          lookup.exactCaseInsensitive.root.name
+        );
+        open = await this.host.readOpenDocument(resolved.absolutePath);
+      } else if (lookup.suggestions.length > 0) {
+        const hint = `File "${resolved.relativePath}" not found. Matching files in workspace:\n${lookup.suggestions
+          .map((s) => `- ${s}`)
+          .join('\n')}\nCall read_file with one of these exact paths.`;
+        return {
+          toolCallId: call.id,
+          toolName: call.name,
+          ok: false,
+          content: hint,
+          error: 'File not found',
+          metadata: { suggestions: lookup.suggestions },
+        };
+      } else {
+        return {
+          toolCallId: call.id,
+          toolName: call.name,
+          ok: false,
+          content: `File "${resolved.relativePath}" does not exist. Use list_files or search_text to find the exact path.`,
+          error: 'File not found',
+        };
+      }
+    }
+
+    const startLine = Math.max(1, Math.floor(Number(call.arguments.startLine) || 1));
+    const requestedEndLine =
+      call.arguments.endLine !== undefined && Number(call.arguments.endLine) > 0
+        ? Math.floor(Number(call.arguments.endLine))
+        : undefined;
+    const maxBytes = Math.max(budgets.maxOutputBytes, 16_384);
+
     let fullText: string;
     let unsaved = false;
 
@@ -921,16 +1076,56 @@ export class ToolDispatcher {
       unsaved = open.isDirty;
     } else {
       const stat = await fs.promises.stat(resolved.absolutePath);
-      if (!stat.isFile()) {
-        return { toolCallId: call.id, toolName: call.name, ok: false, content: `"${resolved.relativePath}" is not a file.`, error: 'Not a file' };
-      }
-      if (stat.size > 5 * 1024 * 1024) {
+      if (stat.isDirectory()) {
+        const { entries, truncated: dirTrunc } = await this.bfsListDirectory(resolved.root, resolved.absolutePath, 40, 2);
         return {
           toolCallId: call.id,
           toolName: call.name,
           ok: false,
-          content: `File "${resolved.relativePath}" is ${(stat.size / (1024 * 1024)).toFixed(2)} MB, which exceeds the 5 MB read safety limit.`,
+          content: `"${resolved.relativePath}" is a directory, not a file. Contents (${entries.length}${dirTrunc ? ', truncated' : ''}):\n${entries.join('\n')}\nCall read_file on a specific file path.`,
+          error: 'Not a file',
+        };
+      }
+      if (stat.size > 50 * 1024 * 1024) {
+        return {
+          toolCallId: call.id,
+          toolName: call.name,
+          ok: false,
+          content: `File "${resolved.relativePath}" is ${(stat.size / (1024 * 1024)).toFixed(2)} MB, which exceeds the 50 MB read safety limit.`,
           error: 'File too large',
+        };
+      }
+      // Large text files (5 MB – 50 MB): stream cleanly by line range instead of hard-failing
+      if (stat.size > 5 * 1024 * 1024) {
+        const chunk = await this.readLargeFileRange(resolved.absolutePath, startLine, requestedEndLine, maxBytes);
+        if (chunk.binary) {
+          return {
+            toolCallId: call.id,
+            toolName: call.name,
+            ok: false,
+            content: `File "${resolved.relativePath}" appears to be a binary file (${chunk.sizeBytes} bytes) and cannot be read as text.`,
+            error: 'Binary file',
+            metadata: { binary: true, sizeBytes: chunk.sizeBytes },
+          };
+        }
+        const footer =
+          chunk.actualEndLine < chunk.totalLines
+            ? `\n...[showing lines ${startLine}-${chunk.actualEndLine} of ${chunk.totalLines} (${(chunk.sizeBytes / (1024 * 1024)).toFixed(2)} MB file); call read_file with startLine=${chunk.actualEndLine + 1} to continue reading]`
+            : '';
+        const header = `File: ${resolved.relativePath} (lines ${startLine}-${chunk.actualEndLine} of ${chunk.totalLines}, large-file chunk)`;
+        return {
+          toolCallId: call.id,
+          toolName: call.name,
+          ok: true,
+          content: `${header}\n${chunk.selectedLines.join('\n')}${footer}`,
+          metadata: {
+            relativePath: resolved.relativePath,
+            startLine,
+            endLine: chunk.actualEndLine,
+            totalLines: chunk.totalLines,
+            unsaved: false,
+            truncated: chunk.truncated || chunk.actualEndLine < chunk.totalLines,
+          },
         };
       }
       const buf = await fs.promises.readFile(resolved.absolutePath);
@@ -955,20 +1150,41 @@ export class ToolDispatcher {
     });
 
     const lines = fullText.split(/\r?\n/);
-    const startLine = Math.max(1, Number(call.arguments.startLine) || 1);
-    const endLine = Math.min(lines.length, Number(call.arguments.endLine) || lines.length);
-    const selected = lines.slice(startLine - 1, endLine);
-    const numbered = selected.map((l, idx) => `${startLine + idx}: ${l}`).join('\n');
+    const boundedStart = Math.min(startLine, Math.max(1, lines.length));
+    const endLine = Math.min(lines.length, requestedEndLine ?? lines.length);
 
-    const maxBytes = Math.max(budgets.maxOutputBytes, 16_384);
-    let body = numbered;
+    // Slice cleanly on line boundaries (never corrupts multi-byte UTF-8 or splits lines mid-way)
+    const outLines: string[] = [];
+    let usedBytes = 0;
+    let actualEndLine = boundedStart - 1;
     let truncated = false;
-    if (Buffer.byteLength(body, 'utf8') > maxBytes) {
-      body = Buffer.from(body, 'utf8').subarray(0, maxBytes).toString('utf8') + '\n...[file output truncated; pass startLine/endLine for specific ranges]';
-      truncated = true;
+
+    for (let lineNo = boundedStart; lineNo <= endLine; lineNo++) {
+      const formatted = `${lineNo}: ${lines[lineNo - 1]}`;
+      const lineBytes = Buffer.byteLength(formatted, 'utf8') + (outLines.length > 0 ? 1 : 0);
+      if (outLines.length > 0 && usedBytes + lineBytes > maxBytes) {
+        truncated = true;
+        break;
+      }
+      if (outLines.length === 0 && lineBytes > maxBytes) {
+        // Single extremely long minified line: cap safely by char slice
+        outLines.push(formatted.slice(0, Math.floor(maxBytes / 2)) + '…[long line truncated]');
+        actualEndLine = lineNo;
+        truncated = true;
+        break;
+      }
+      outLines.push(formatted);
+      usedBytes += lineBytes;
+      actualEndLine = lineNo;
     }
 
-    const header = `File: ${resolved.relativePath} (lines ${startLine}-${endLine} of ${lines.length}, hash=${fileHash.slice(0, 12)}${unsaved ? ', unsaved-buffer' : ''})`;
+    const body =
+      outLines.join('\n') +
+      (truncated
+        ? `\n...[file output truncated at line ${actualEndLine} of ${lines.length}; call read_file with startLine=${actualEndLine + 1} to read the next chunk]`
+        : '');
+
+    const header = `File: ${resolved.relativePath} (lines ${boundedStart}-${actualEndLine} of ${lines.length}, hash=${fileHash.slice(0, 12)}${unsaved ? ', unsaved-buffer' : ''})`;
     return {
       toolCallId: call.id,
       toolName: call.name,
@@ -977,8 +1193,8 @@ export class ToolDispatcher {
       metadata: {
         relativePath: resolved.relativePath,
         hash: fileHash,
-        startLine,
-        endLine,
+        startLine: boundedStart,
+        endLine: actualEndLine,
         totalLines: lines.length,
         unsaved,
         truncated,
@@ -1846,11 +2062,35 @@ export function normalizeToolArguments(toolName: string, raw: Record<string, unk
     const alias = args.repo ?? args.repository ?? args.workspace;
     if (typeof alias === 'string') args.root = alias;
   }
-  if (args.startLine === undefined && (typeof args.start_line === 'number' || typeof args.from_line === 'number')) {
-    args.startLine = args.start_line ?? args.from_line;
+  const toPosInt = (v: unknown): number | undefined => {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) return Math.floor(v);
+    if (typeof v === 'string' && /^\d+$/.test(v.trim())) {
+      const n = Number(v.trim());
+      return Number.isFinite(n) && n > 0 ? n : undefined;
+    }
+    return undefined;
+  };
+  if (args.startLine === undefined) {
+    const startVal = toPosInt(args.start_line ?? args.from_line ?? args.line_start ?? args.offset);
+    if (startVal !== undefined) args.startLine = startVal;
+  } else {
+    const coerced = toPosInt(args.startLine);
+    if (coerced !== undefined) args.startLine = coerced;
   }
-  if (args.endLine === undefined && (typeof args.end_line === 'number' || typeof args.to_line === 'number')) {
-    args.endLine = args.end_line ?? args.to_line;
+  if (args.endLine === undefined) {
+    const endVal = toPosInt(args.end_line ?? args.to_line ?? args.line_end);
+    if (endVal !== undefined) {
+      args.endLine = endVal;
+    } else {
+      const limitVal = toPosInt(args.limit ?? args.num_lines ?? args.line_count);
+      if (limitVal !== undefined) {
+        const baseStart = typeof args.startLine === 'number' ? args.startLine : 1;
+        args.endLine = baseStart + limitVal - 1;
+      }
+    }
+  } else {
+    const coerced = toPosInt(args.endLine);
+    if (coerced !== undefined) args.endLine = coerced;
   }
 
   if (toolName === 'propose_edit' || toolName === 'apply_edit') {
