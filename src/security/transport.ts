@@ -282,7 +282,7 @@ export async function requestStream(opts: HttpRequestOptions): Promise<HttpStrea
       method: opts.method,
       headers: opts.headers ?? {},
       body: opts.body,
-      timeoutMs: opts.timeoutMs ?? 120_000,
+      timeoutMs: opts.timeoutMs ?? 0,
       signal: opts.signal,
     });
 
@@ -379,8 +379,20 @@ function executeSingleRequest(
     };
 
     const req = mod.request(reqOptions, (res) => {
+      if (opts.timeoutMs <= 0) {
+        res.socket?.setTimeout(0);
+        res.socket?.setKeepAlive(true, 15_000);
+      }
       finish(() => resolve(res));
     });
+
+    if (opts.timeoutMs <= 0) {
+      req.setTimeout(0);
+      req.on('socket', (sock) => {
+        sock.setTimeout(0);
+        sock.setKeepAlive(true, 15_000);
+      });
+    }
 
     const onAbort = () => {
       req.destroy(new Error('Request aborted'));

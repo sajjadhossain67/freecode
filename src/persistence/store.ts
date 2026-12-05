@@ -51,9 +51,9 @@ export class PersistenceStore {
 
   public listProfiles(): ProviderProfile[] {
     const raw = this.globalState.get<ProviderProfile[]>(PROFILES_KEY, []) ?? [];
-    // Upgrade legacy 120s timeout on local profiles to 0 (unlimited) so large local prefills never prematurely time out
+    // Upgrade legacy finite default timeouts (120s / 300s) to 0 (unlimited) so long prefills or slow models never time out
     return raw.map((p) =>
-      p.kind === 'local' && p.requestTimeoutMs === 120_000
+      p.requestTimeoutMs === 120_000 || p.requestTimeoutMs === 300_000
         ? { ...p, requestTimeoutMs: 0 }
         : p
     );

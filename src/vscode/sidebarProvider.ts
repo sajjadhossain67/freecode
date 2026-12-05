@@ -15,13 +15,20 @@ import {
   TransportPolicy,
 } from '../types';
 import { AgentOrchestrator } from '../agent/orchestrator';
+import { evaluateModelRecommendation, ModelRecommendation } from '../agent/modelAdvisor';
 import { buildContextInspection, compactHistoryForBudget, estimateTokens } from '../context/contextManager';
 import { PersistenceStore } from '../persistence/store';
-import { createProfileFromPreset, getProviderAdapter, PROVIDER_PRESETS } from '../providers/registry';
+import {
+  createProfileFromPreset,
+  getAllProviderPresets,
+  getProviderAdapter,
+  WORKFLOW_PRESETS,
+  WorkflowPresetId,
+} from '../providers/registry';
 import { SecretManager } from '../security/secrets';
 import { formatDestinationHost } from '../security/transport';
 import { resolveScopedPath } from '../security/pathGuard';
-import { summarizeWorkspaceArchitecture, ToolDispatcher } from '../tools/workspaceTools';
+import { discoverNestedGitRepos, summarizeWorkspaceArchitecture, ToolDispatcher } from '../tools/workspaceTools';
 import { VSCodeWorkspaceHost } from './vscodeHost';
 import {
   HostToWebviewMessage,
@@ -48,6 +55,7 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
   private lastNotice?: { level: 'info' | 'warning' | 'error'; text: string };
   private pendingApproval?: PendingApprovalResolver;
   private providerSwitchNotice?: SidebarStateSnapshot['providerSwitchNotice'];
+  private modelRecommendation?: ModelRecommendation;
   private discoveredModelsByProfile = new Map<string, import('../types').ModelInfo[]>();
 
   public readonly dispatcher: ToolDispatcher;
@@ -249,24 +257,52 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
 
   public getBudgets(): AgentBudgets {
     const cfg = vscode.workspace.getConfiguration('freeCode');
+    const presetId = (cfg.get<WorkflowPresetId>('workflowPreset') ?? 'balanced') as WorkflowPresetId;
+    const preset = WORKFLOW_PRESETS.find((w) => w.id === presetId);
+    const inspectedSteps = cfg.inspect<number>('maxAgentSteps');
+    const maxSteps =
+      inspectedSteps?.globalValue ??
+      inspectedSteps?.workspaceValue ??
+      preset?.maxAgentSteps ??
+      Number(cfg.get<number>('maxAgentSteps', 50));
     return {
-      maxSteps: Number(cfg.get<number>('maxAgentSteps', 50)),
+      maxSteps: Number(maxSteps),
       maxDurationMs: Number(cfg.get<number>('maxAgentDurationMs', 0)),
       maxOutputBytes: Number(cfg.get<number>('maxOutputBytes', 262_144)),
-      defaultCommandTimeoutMs: Number(cfg.get<number>('defaultCommandTimeoutMs', 120_000)),
+      defaultCommandTimeoutMs: Number(cfg.get<number>('defaultCommandTimeoutMs', 0)),
     };
   }
 
   public getPermissionSettings(mode: AgentMode): PermissionSettings {
     const cfg = vscode.workspace.getConfiguration('freeCode');
+    const presetId = (cfg.get<WorkflowPresetId>('workflowPreset') ?? 'balanced') as WorkflowPresetId;
+    const preset = WORKFLOW_PRESETS.find((w) => w.id === presetId);
+    const inspectedEdits = cfg.inspect<boolean>('autoApproveEdits');
+    const autoApproveEdits =
+      inspectedEdits?.globalValue ??
+      inspectedEdits?.workspaceValue ??
+      preset?.autoApproveEdits ??
+      Boolean(cfg.get<boolean>('autoApproveEdits', false));
     return {
       mode,
       workspaceTrusted: this.host.isWorkspaceTrusted(),
       autoApproveReadOnly: Boolean(cfg.get<boolean>('autoApproveReadOnly', true)),
-      autoApproveEdits: Boolean(cfg.get<boolean>('autoApproveEdits', false)),
+      autoApproveEdits: Boolean(autoApproveEdits),
       autoApproveCommands: Boolean(cfg.get<boolean>('autoApproveCommands', false)),
       localOnly: Boolean(cfg.get<boolean>('localOnly', false)),
     };
+  }
+
+  private getEffectivePresets() {
+    const cfg = vscode.workspace.getConfiguration('freeCode');
+    const custom = cfg.get<unknown[]>('customPresets', []);
+    return getAllProviderPresets(custom);
+  }
+
+  private getActiveWorkflowPreset(): WorkflowPresetId {
+    const cfg = vscode.workspace.getConfiguration('freeCode');
+    const raw = cfg.get<string>('workflowPreset', 'balanced');
+    return WORKFLOW_PRESETS.some((w) => w.id === raw) ? (raw as WorkflowPresetId) : 'balanced';
   }
 
   private getWorkspaceKey(): string {
@@ -304,7 +340,10 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
 
     const state: SidebarStateSnapshot = {
       setupRequired: !this.store.isSetupCompleted() || profiles.length === 0,
-      presets: PROVIDER_PRESETS,
+      presets: this.getEffectivePresets(),
+      workflowPresets: WORKFLOW_PRESETS,
+      activeWorkflowPreset: this.getActiveWorkflowPreset(),
+      modelRecommendation: this.modelRecommendation,
       profiles,
       activeProfileId: activeProfile?.id,
       activeDestinationHost: activeProfile ? formatDestinationHost(activeProfile.baseUrl) : undefined,
@@ -593,6 +632,24 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
         await this.handleCompactConversation();
         return;
       }
+
+      case 'setWorkflowPreset': {
+        const cfg = vscode.workspace.getConfiguration('freeCode');
+        await cfg.update('workflowPreset', msg.presetId, vscode.ConfigurationTarget.Global);
+        const preset = WORKFLOW_PRESETS.find((w) => w.id === msg.presetId);
+        this.lastNotice = {
+          level: 'info',
+          text: `Workflow preset set to "${preset?.label ?? msg.presetId}".`,
+        };
+        await this.pushState();
+        return;
+      }
+
+      case 'dismissModelRecommendation': {
+        this.modelRecommendation = undefined;
+        await this.pushState();
+        return;
+      }
     }
   }
 
@@ -607,6 +664,7 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
 
     await this.store.setActiveProfileId(next.id);
     conv.profileId = next.id;
+    this.modelRecommendation = undefined;
     await this.store.saveConversation(conv);
 
     if (conv.messages.length > 0 && prevHost && prevHost !== nextHost) {
@@ -665,6 +723,7 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
     const profile = this.store.listProfiles().find((p) => p.id === profileId);
     if (!profile || !modelId.trim()) return;
     await this.store.saveProfile({ ...profile, modelId: modelId.trim() });
+    this.modelRecommendation = undefined;
     await this.pushState();
   }
 
@@ -676,7 +735,7 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
       ? this.store.listProfiles().find((p) => p.id === payload.id)
       : undefined;
     const id = existing?.id ?? payload.id ?? `prof_${crypto.randomBytes(4).toString('hex')}`;
-    const base = existing ?? createProfileFromPreset('custom-endpoint', { id, name: payload.name });
+    const base = existing ?? createProfileFromPreset('custom-endpoint', { id, name: payload.name }, this.getEffectivePresets());
 
     const profile: ProviderProfile = {
       ...base,
@@ -697,7 +756,7 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
       requestTimeoutMs:
         payload.requestTimeoutMs !== undefined
           ? payload.requestTimeoutMs
-          : base.requestTimeoutMs ?? (payload.kind === 'local' ? 0 : 300_000),
+          : base.requestTimeoutMs ?? 0,
       sampling: payload.sampling ?? base.sampling,
       customHeaders: payload.customHeaders ?? base.customHeaders,
     };
@@ -1024,10 +1083,31 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
 
       const roots = this.host.getWorkspaceRoots();
       let workspaceSummary: string | undefined;
+      let hasNestedSubRepos = false;
       try {
         workspaceSummary = await summarizeWorkspaceArchitecture(roots);
+        if (roots.length === 1) {
+          const nested = await discoverNestedGitRepos(roots[0].fsPath, 2);
+          hasNestedSubRepos = nested.length >= 2;
+        }
       } catch (err) {
         this.log(`Workspace architecture summary failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+
+      // Pre-flight model adequacy check (e.g. tiny 3B model on a multi-repo PRD refactor)
+      this.modelRecommendation = evaluateModelRecommendation({
+        mode: conv.mode,
+        activeProfile: profile,
+        allProfiles: this.store.listProfiles(),
+        discoveredModels: this.discoveredModelsByProfile.get(profile.id) ?? [],
+        promptText: fallbackDraft,
+        repoCount: roots.length,
+        hasNestedSubRepos,
+        hasPrd: conv.attachments.some((a) => a.kind === 'prd'),
+        estimatedPromptTokens: compacted.estimatedTokens,
+      });
+      if (this.modelRecommendation) {
+        void this.pushState();
       }
 
       const outcome = await this.orchestrator.run(
@@ -1141,6 +1221,33 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
           level: 'warning',
           text: 'Stopped because the model repeated the exact same tool call multiple times.',
         };
+      }
+
+      // Post-turn model adequacy re-evaluation if the model struggled during execution
+      const failedEditCount = outcome.activities.filter(
+        (a) =>
+          (a.toolName === 'apply_edit' || a.toolName === 'apply_multi_edit' || a.toolName === 'propose_edit') &&
+          a.status === 'failed'
+      ).length;
+      const postRec = evaluateModelRecommendation({
+        mode: conv.mode,
+        activeProfile: profile,
+        allProfiles: this.store.listProfiles(),
+        discoveredModels: this.discoveredModelsByProfile.get(profile.id) ?? [],
+        promptText: fallbackDraft,
+        repoCount: roots.length,
+        hasNestedSubRepos,
+        hasPrd: conv.attachments.some((a) => a.kind === 'prd'),
+        estimatedPromptTokens: compacted.estimatedTokens,
+        struggleSignals: {
+          repeatedCallStopped: outcome.status === 'repeated_call_stopped',
+          contextOverflow: outcome.error?.code === 'context_overflow',
+          failedEditCount,
+          nativeToolsUnsupported: outcome.error?.code === 'unsupported_capability',
+        },
+      });
+      if (postRec) {
+        this.modelRecommendation = postRec;
       }
     } catch (err) {
       const detail = this.secrets.redact(err instanceof Error ? err.message : String(err), sensitiveValues);

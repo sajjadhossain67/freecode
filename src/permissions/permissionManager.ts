@@ -42,6 +42,7 @@ const READ_ONLY_TOOLS = new Set([
 const WRITE_TOOLS = new Set([
   'propose_edit',
   'apply_edit',
+  'apply_multi_edit',
   'create_file',
   'rename_file',
   'delete_file',

@@ -212,7 +212,7 @@
         },
         "freeCode.defaultCommandTimeoutMs": {
           "type": "integer",
-          "default": 120000,
+          "default": 0,
           "minimum": 0,
           "description": "Default timeout in milliseconds for terminal commands run by Free Code (0 = no timeout)."
         },
@@ -221,6 +221,25 @@
           "default": 262144,
           "minimum": 4096,
           "description": "Maximum bytes returned per tool output or command result."
+        },
+        "freeCode.customPresets": {
+          "type": "array",
+          "default": [],
+          "description": "Optional custom provider presets loaded into Free Code's Provider Setup dropdown (each item: { id, label, kind, protocol, defaultBaseUrl, defaultModelId, requiresApiKey }).",
+          "items": {
+            "type": "object"
+          }
+        },
+        "freeCode.workflowPreset": {
+          "type": "string",
+          "enum": [
+            "balanced",
+            "fast-local",
+            "deep-multirepo",
+            "strict-review"
+          ],
+          "default": "balanced",
+          "description": "Active workflow preset controlling step budgets, auto-approval defaults, and model recommendation sensitivity."
         }
       }
     }

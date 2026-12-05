@@ -11,7 +11,8 @@ import {
   SamplingSettings,
   ToolActivityItem,
 } from '../types';
-import { ProviderPreset } from '../providers/registry';
+import { ProviderPreset, WorkflowPreset, WorkflowPresetId } from '../providers/registry';
+import { ModelRecommendation } from '../agent/modelAdvisor';
 
 export interface SaveProfilePayload {
   id?: string;
@@ -70,7 +71,9 @@ export type WebviewToHostMessage =
   | { type: 'openFileInEditor'; relativePath: string; line?: number }
   | { type: 'searchFiles'; query: string }
   | { type: 'attachFilePath'; relativePath: string }
-  | { type: 'compactConversation' };
+  | { type: 'compactConversation' }
+  | { type: 'setWorkflowPreset'; presetId: WorkflowPresetId }
+  | { type: 'dismissModelRecommendation' };
 
 export interface PendingApprovalUI {
   approvalId: string;
@@ -91,6 +94,9 @@ export interface PendingApprovalUI {
 export interface SidebarStateSnapshot {
   setupRequired: boolean;
   presets: ProviderPreset[];
+  workflowPresets: WorkflowPreset[];
+  activeWorkflowPreset: WorkflowPresetId;
+  modelRecommendation?: ModelRecommendation;
   profiles: ProviderProfile[];
   activeProfileId?: string;
   activeDestinationHost?: string;
@@ -164,6 +170,8 @@ const ALLOWED_TYPES = new Set<WebviewToHostMessage['type']>([
   'searchFiles',
   'attachFilePath',
   'compactConversation',
+  'setWorkflowPreset',
+  'dismissModelRecommendation',
 ]);
 
 /**
@@ -188,6 +196,7 @@ export function validateWebviewMessage(raw: unknown): WebviewToHostMessage | und
     case 'acceptAllProposals':
     case 'rejectAllProposals':
     case 'compactConversation':
+    case 'dismissModelRecommendation':
       return { type: msg.type };
     case 'sendMessage':
     case 'saveDraft':
@@ -262,6 +271,16 @@ export function validateWebviewMessage(raw: unknown): WebviewToHostMessage | und
     case 'undoEditById':
       if (typeof msg.undoId !== 'string') return undefined;
       return { type: 'undoEditById', undoId: msg.undoId };
+    case 'setWorkflowPreset':
+      if (
+        msg.presetId !== 'balanced' &&
+        msg.presetId !== 'fast-local' &&
+        msg.presetId !== 'deep-multirepo' &&
+        msg.presetId !== 'strict-review'
+      ) {
+        return undefined;
+      }
+      return { type: 'setWorkflowPreset', presetId: msg.presetId };
     default:
       return undefined;
   }

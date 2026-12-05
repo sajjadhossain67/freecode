@@ -222,7 +222,7 @@ export class AnthropicAdapter implements ProviderAdapter {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
-        timeoutMs: request.profile.requestTimeoutMs ?? (request.profile.kind === 'local' ? 0 : 300_000),
+        timeoutMs: request.profile.requestTimeoutMs ?? 0,
         signal: request.signal,
         policy: request.policy,
         profileAllowLan: request.profile.allowLan,

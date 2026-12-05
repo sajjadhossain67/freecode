@@ -7,6 +7,8 @@ import * as path from 'node:path';
 import { OllamaAdapter } from '../../src/providers/ollama';
 import { OpenAICompatibleAdapter } from '../../src/providers/openai';
 import { classifyHttpError } from '../../src/providers/base';
+import { createProfileFromPreset, getAllProviderPresets, PROVIDER_PRESETS } from '../../src/providers/registry';
+import { evaluateModelRecommendation } from '../../src/agent/modelAdvisor';
 import { parseInlineXmlToolCalls } from '../../src/agent/structuredFallback';
 import { NodeWorkspaceHost, summarizeWorkspaceArchitecture, ToolDispatcher } from '../../src/tools/workspaceTools';
 import { AgentOrchestrator } from '../../src/agent/orchestrator';
@@ -804,4 +806,136 @@ test('Universal multi-model editor supports indentation-flexible match, SEARCH/R
   } finally {
     fs.rmSync(repoDir, { recursive: true, force: true });
   }
+});
+
+test('apply_multi_edit atomically validates and edits multiple repositories in a single coordinated step', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-multiedit-'));
+  const feDir = path.join(base, 'frontend');
+  const beDir = path.join(base, 'backend');
+  fs.mkdirSync(feDir, { recursive: true });
+  fs.mkdirSync(beDir, { recursive: true });
+  fs.writeFileSync(path.join(feDir, 'config.ts'), 'export const API_URL = "/v1";\n', 'utf8');
+  fs.writeFileSync(path.join(beDir, 'routes.py'), 'ROUTE = "/v1/pay"\n', 'utf8');
+
+  try {
+    const host = new NodeWorkspaceHost([
+      { name: 'frontend', fsPath: feDir },
+      { name: 'backend', fsPath: beDir },
+    ]);
+    const dispatcher = new ToolDispatcher(host);
+
+    // 1. Atomic rollback: if second repo edit fails validation, first repo is NOT modified
+    const badRes = await dispatcher.execute(
+      {
+        id: 'm1',
+        name: 'apply_multi_edit',
+        arguments: {
+          summary: 'Upgrade API to v2 across repos',
+          changes: [
+            { root: 'frontend', path: 'config.ts', search: '/v1', replace: '/v2' },
+            { root: 'backend', path: 'routes.py', search: '/nonexistent', replace: '/v2/pay' },
+          ],
+        },
+      },
+      AGENT_PERMS,
+      UNLIMITED_BUDGETS
+    );
+    assert.equal(badRes.ok, false);
+    assert.equal(fs.readFileSync(path.join(feDir, 'config.ts'), 'utf8'), 'export const API_URL = "/v1";\n');
+
+    // 2. Valid coordinated multi-repo edit succeeds in 1 step with single approval
+    let approvalCount = 0;
+    const goodRes = await dispatcher.execute(
+      {
+        id: 'm2',
+        name: 'apply_multi_edit',
+        arguments: {
+          summary: 'Upgrade API to v2 across frontend and backend',
+          changes: [
+            { root: 'frontend', path: 'config.ts', search: '/v1', replace: '/v2' },
+            { root: 'backend', path: 'routes.py', search: '/v1/pay', replace: '/v2/pay' },
+          ],
+        },
+      },
+      { ...AGENT_PERMS, autoApproveEdits: false },
+      UNLIMITED_BUDGETS,
+      {
+        onApprovalRequest: async (req) => {
+          approvalCount++;
+          assert.equal(req.affectedPaths.length, 2);
+          return { approved: true };
+        },
+      }
+    );
+    assert.equal(goodRes.ok, true, goodRes.content);
+    assert.equal(approvalCount, 1, 'Expected single coordinated approval prompt for both repos');
+    assert.equal(fs.readFileSync(path.join(feDir, 'config.ts'), 'utf8'), 'export const API_URL = "/v2";\n');
+    assert.equal(fs.readFileSync(path.join(beDir, 'routes.py'), 'utf8'), 'ROUTE = "/v2/pay"\n');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('Model Advisor recommends stronger model for complex multi-repo work and provider presets cover local, third-party, config presets, and zero timeout', () => {
+  // 1. Verify third-party + local presets + config presets + default 0 timeout
+  const ids = PROVIDER_PRESETS.map((p) => p.id);
+  for (const expected of ['ollama-local', 'lm-studio-local', 'openrouter-remote', 'venice-remote', 'openai-remote', 'anthropic-remote', 'gemini-remote', 'deepseek-remote', 'groq-remote', 'custom-endpoint']) {
+    assert.ok(ids.includes(expected), `Expected preset "${expected}" in PROVIDER_PRESETS`);
+  }
+  const orProfile = createProfileFromPreset('openrouter-remote', { id: 'p-or' });
+  assert.equal(orProfile.requestTimeoutMs, 0, 'Remote presets must default to 0 (no timeout)');
+  assert.equal(orProfile.baseUrl, 'https://openrouter.ai/api/v1');
+
+  const merged = getAllProviderPresets([
+    {
+      id: 'corp-gw',
+      label: 'Corp LLM Gateway',
+      kind: 'remote',
+      protocol: 'openai-compatible',
+      defaultBaseUrl: 'https://llm.internal.example/v1',
+      defaultModelId: 'corp-coder-70b',
+      requiresApiKey: true,
+    },
+  ]);
+  assert.ok(merged.some((p) => p.id === 'corp-gw' && p.label.includes('Corp LLM Gateway')));
+
+  // 2. Small 3B model on multi-repo edit gets upgrade recommendation with 1-click switches
+  const smallLocal: ProviderProfile = {
+    id: 'local-3b',
+    name: 'Ollama Local',
+    kind: 'local',
+    protocol: 'ollama',
+    baseUrl: 'http://127.0.0.1:11434',
+    modelId: 'huihui_ai/qwen2.5-coder-abliterate:3b',
+    hasApiKey: false,
+    sensitiveHeaderNames: [],
+    capabilities: { nativeTools: true, streaming: true, modelDiscovery: true },
+  };
+  const rec = evaluateModelRecommendation({
+    mode: 'agent',
+    activeProfile: smallLocal,
+    allProfiles: [smallLocal, orProfile],
+    discoveredModels: [
+      { id: 'huihui_ai/qwen2.5-coder-abliterate:3b', name: '3b' },
+      { id: 'qwen2.5-coder:7b', name: '7b' },
+    ],
+    promptText: 'Refactor auth across both repos frontend and backend',
+    repoCount: 2,
+    estimatedPromptTokens: 8000,
+  });
+  assert.ok(rec, 'Expected recommendation to switch to a stronger model');
+  assert.ok(rec.switchOptions.some((o) => o.kind === 'profile' && o.profileId === 'p-or'));
+  assert.ok(rec.switchOptions.some((o) => o.kind === 'model' && o.modelId === 'qwen2.5-coder:7b'));
+
+  // 3. Frontier model without struggles produces no unnecessary warning
+  const frontierRec = evaluateModelRecommendation({
+    mode: 'agent',
+    activeProfile: { ...orProfile, modelId: 'anthropic/claude-sonnet-4' },
+    allProfiles: [smallLocal, orProfile],
+    discoveredModels: [],
+    promptText: 'Refactor auth across both repos frontend and backend',
+    repoCount: 2,
+    estimatedPromptTokens: 8000,
+  });
+  assert.equal(frontierRec, undefined);
 });

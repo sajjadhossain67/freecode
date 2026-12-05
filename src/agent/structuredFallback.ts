@@ -51,7 +51,7 @@ After reading the target file, propose or apply edits using either \`<tool_call>
   }
 }
 \`\`\`
-Available tools in AGENT mode: read_architecture, list_files, search_text, read_file, read_diagnostics, inspect_git_changes, propose_edit, apply_edit, create_file.
+Available tools in AGENT mode: read_architecture, list_files, search_text, read_file, read_diagnostics, inspect_git_changes, propose_edit, apply_edit, apply_multi_edit, create_file.
 Rules:
 - Always call \`read_file\` on a file before editing it so your \`search\` text matches exact lines.
 - For large files, pass \`startLine\` and \`endLine\` to \`read_file\`.
@@ -241,6 +241,7 @@ const KNOWN_TOOL_NAMES = new Set([
   'read_command_result',
   'propose_edit',
   'apply_edit',
+  'apply_multi_edit',
   'create_file',
   'rename_file',
   'delete_file',

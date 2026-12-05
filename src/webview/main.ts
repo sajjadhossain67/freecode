@@ -264,7 +264,7 @@ function loadProfileIntoForm(profile: ProviderProfile): void {
     modelDiscovery: profile.capabilityOverrides?.modelDiscovery ?? profile.capabilities.modelDiscovery,
     contextWindowTokens: profile.contextWindowTokens ? String(profile.contextWindowTokens) : '',
     responseBudgetTokens: profile.responseBudgetTokens ? String(profile.responseBudgetTokens) : '',
-    requestTimeoutMs: String(profile.requestTimeoutMs ?? (profile.kind === 'local' ? 0 : 300000)),
+    requestTimeoutMs: String(profile.requestTimeoutMs ?? 0),
     temperature: profile.sampling?.temperature !== undefined ? String(profile.sampling.temperature) : '',
     topP: profile.sampling?.topP !== undefined ? String(profile.sampling.topP) : '',
   };
@@ -301,7 +301,7 @@ function buildFormPayload(completeSetup = false): SaveProfilePayload {
     },
     contextWindowTokens: numOrUndef(formState.contextWindowTokens),
     responseBudgetTokens: numOrUndef(formState.responseBudgetTokens),
-    requestTimeoutMs: numOrUndef(formState.requestTimeoutMs) ?? (formState.stepKind === 'local' ? 0 : 300000),
+    requestTimeoutMs: numOrUndef(formState.requestTimeoutMs) ?? 0,
     sampling: {
       temperature: numOrUndef(formState.temperature),
       topP: numOrUndef(formState.topP),
@@ -666,6 +666,38 @@ function renderChatView(): string {
         : 'zc-banner-info';
     banners.push(`<div class="zc-banner ${cls}" role="status">${escapeHtml(state.lastNotice.text)}</div>`);
   }
+  if (state.modelRecommendation) {
+    const rec = state.modelRecommendation;
+    const switchBtns = rec.switchOptions
+      .map((opt) =>
+        opt.kind === 'profile'
+          ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-switch-profile="${escapeHtml(
+              opt.profileId
+            )}">Switch: ${escapeHtml(opt.label)}</button>`
+          : `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-switch-model="${escapeHtml(
+              opt.modelId ?? ''
+            )}" data-switch-pid="${escapeHtml(opt.profileId)}">Use: ${escapeHtml(opt.label)}</button>`
+      )
+      .join('');
+    const externalHint =
+      rec.switchOptions.length === 0 && rec.externalSuggestions.length > 0
+        ? `<div class="zc-help" style="margin-top:4px">Suggested: ${escapeHtml(rec.externalSuggestions.join(' · '))}</div>`
+        : '';
+    banners.push(
+      `<div class="zc-banner ${rec.severity === 'warning' ? 'zc-banner-warn' : 'zc-banner-info'}" role="status">
+        <div class="zc-row-between">
+          <strong>${escapeHtml(rec.headline)}</strong>
+          <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-dismiss-rec" title="Dismiss recommendation">×</button>
+        </div>
+        <div class="zc-help" style="margin-top:2px">${escapeHtml(rec.reason)}</div>
+        ${externalHint}
+        <div class="zc-row" style="margin-top:6px">
+          ${switchBtns}
+          <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-rec-providers">Configure Model…</button>
+        </div>
+      </div>`
+    );
+  }
 
   const planBannerHtml =
     conv.mode === 'plan' && conv.planText && !conv.planApproved
@@ -1016,6 +1048,16 @@ function renderChatView(): string {
               )
               .join('')}
           </div>
+          <select id="zc-workflow-preset" class="zc-select zc-select-compact" style="max-width:118px" aria-label="Workflow preset" title="Workflow config preset (Balanced / Fast Local / Deep Multi-Repo / Strict Review)">
+            ${(state.workflowPresets ?? [])
+              .map(
+                (wp) =>
+                  `<option value="${escapeHtml(wp.id)}" ${wp.id === state?.activeWorkflowPreset ? 'selected' : ''}>${escapeHtml(
+                    wp.label.replace(/\s*\(.*\)/, '')
+                  )}</option>`
+              )
+              .join('')}
+          </select>
           <button type="button" id="zc-local-only-btn" class="zc-pill ${
             state.localOnly ? 'zc-pill-local' : ''
           }" aria-pressed="${state.localOnly}" title="Host: ${escapeHtml(
@@ -1563,6 +1605,48 @@ function bindEvents(): void {
       render();
     };
   }
+
+  const workflowSel = document.getElementById('zc-workflow-preset') as HTMLSelectElement | null;
+  if (workflowSel) {
+    workflowSel.onchange = () =>
+      post({
+        type: 'setWorkflowPreset',
+        presetId: workflowSel.value as 'balanced' | 'fast-local' | 'deep-multirepo' | 'strict-review',
+      });
+  }
+
+  const dismissRecBtn = document.getElementById('zc-dismiss-rec');
+  if (dismissRecBtn) {
+    dismissRecBtn.onclick = () => post({ type: 'dismissModelRecommendation' });
+  }
+
+  const recProvidersBtn = document.getElementById('zc-rec-providers');
+  if (recProvidersBtn) {
+    recProvidersBtn.onclick = () => {
+      const active = state?.profiles.find((p) => p.id === state?.activeProfileId);
+      if (active) loadProfileIntoForm(active);
+      activeView = 'profiles';
+      render();
+    };
+  }
+
+  document.querySelectorAll<HTMLButtonElement>('[data-switch-profile]').forEach((btn) => {
+    btn.onclick = () => {
+      if (btn.dataset.switchProfile) {
+        post({ type: 'selectProfile', profileId: btn.dataset.switchProfile });
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-switch-model]').forEach((btn) => {
+    btn.onclick = () => {
+      const modelId = btn.dataset.switchModel;
+      const profileId = btn.dataset.switchPid;
+      if (modelId && profileId) {
+        post({ type: 'updateModelId', profileId, modelId });
+      }
+    };
+  });
 
   const stopBtn = document.getElementById('zc-stop-btn');
   if (stopBtn) {

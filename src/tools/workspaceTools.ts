@@ -264,7 +264,7 @@ export function getToolDefinitions(mode: AgentMode, workspaceTrusted: boolean): 
     },
     {
       name: 'apply_edit',
-      description: 'Apply a previously proposed edit by proposalId (or directly with path + search/replace, edits, startLine/endLine/replace, or newContent). Rejects stale edits if file changed.',
+      description: 'Apply a previously proposed edit by proposalId (or directly with path + search/replace, edits, startLine/endLine/replace, patch, or newContent). Rejects stale edits if file changed.',
       parameters: {
         type: 'object',
         properties: {
@@ -274,11 +274,28 @@ export function getToolDefinitions(mode: AgentMode, workspaceTrusted: boolean): 
           search: { type: 'string', description: 'Exact text to replace (if applying directly).' },
           replace: { type: 'string', description: 'Replacement text (if applying directly).' },
           edits: { type: 'array', description: 'List of {search, replace} objects to apply atomically.', items: { type: 'object' } },
+          patch: { type: 'string', description: 'Optional <<<<<<< SEARCH / ======= / >>>>>>> REPLACE patch block(s).' },
           startLine: { type: 'number', description: '1-based inclusive start line when replacing by line range.' },
           endLine: { type: 'number', description: '1-based inclusive end line when replacing by line range.' },
           newContent: { type: 'string', description: 'Full file content (if applying directly).' },
           summary: { type: 'string', description: 'Short explanation of the change.' },
         },
+      },
+    },
+    {
+      name: 'apply_multi_edit',
+      description: 'Apply coordinated edits across multiple files and/or multiple repositories in one atomic step (validates all diffs first, requests a single combined approval, writes all files cleanly, and returns post-edit diagnostics).',
+      parameters: {
+        type: 'object',
+        properties: {
+          changes: {
+            type: 'array',
+            description: 'Ordered list of per-file edits across any open repositories (each item: { path, root?, search?, replace?, edits?, patch?, startLine?, endLine?, newContent?, summary? }).',
+            items: { type: 'object' },
+          },
+          summary: { type: 'string', description: 'Overall summary of the multi-file / multi-repo change.' },
+        },
+        required: ['changes'],
       },
     },
     {
@@ -430,6 +447,8 @@ export class ToolDispatcher {
           return await this.handleProposeEdit(normalizedCall, callbacks);
         case 'apply_edit':
           return await this.handleApplyEdit(normalizedCall, decision.requiresApproval, callbacks);
+        case 'apply_multi_edit':
+          return await this.handleApplyMultiEdit(normalizedCall, decision.requiresApproval, callbacks);
         case 'create_file':
           return await this.handleCreateFile(normalizedCall, decision.requiresApproval, callbacks);
         case 'rename_file':
@@ -1952,6 +1971,142 @@ export class ToolDispatcher {
     };
   }
 
+  private async handleApplyMultiEdit(
+    call: ToolCall,
+    requiresApproval: boolean,
+    callbacks: ToolDispatchCallbacks
+  ): Promise<ToolResult> {
+    const rawChanges = Array.isArray(call.arguments.changes) ? call.arguments.changes : [];
+    if (rawChanges.length === 0) {
+      return {
+        toolCallId: call.id,
+        toolName: call.name,
+        ok: false,
+        content: 'Missing required non-empty "changes" array for apply_multi_edit.',
+        error: 'Missing changes',
+      };
+    }
+
+    // Phase 1: Stage & validate ALL file proposals atomically before mutating anything on disk
+    const staged: EditProposal[] = [];
+    for (let i = 0; i < rawChanges.length; i++) {
+      const entry = rawChanges[i];
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        for (const p of staged) this.rejectProposal(p.id, callbacks);
+        return {
+          toolCallId: call.id,
+          toolName: call.name,
+          ok: false,
+          content: `changes[${i}] must be an object with "path" and edit fields.`,
+          error: 'Invalid change entry',
+        };
+      }
+      const normArgs = normalizeToolArguments('apply_edit', entry as Record<string, unknown>);
+      const created = await this.createEditProposal(normArgs, callbacks);
+      if (!created.ok) {
+        for (const p of staged) this.rejectProposal(p.id, callbacks);
+        return {
+          toolCallId: call.id,
+          toolName: call.name,
+          ok: false,
+          content: `Multi-edit validation failed on changes[${i}] (${String(normArgs.path ?? 'unknown')}): ${created.error}\nNo files were modified.`,
+          error: created.error,
+          metadata: { conflict: Boolean(created.conflict), failedIndex: i },
+        };
+      }
+      staged.push(created.proposal);
+    }
+
+    const multiRoot = this.host.getWorkspaceRoots().length > 1;
+    const affectedPaths = staged.map((p) => (multiRoot ? `${p.rootName}:${p.relativePath}` : p.relativePath));
+    const combinedDiff = staged
+      .map((p) => `=== ${multiRoot ? `${p.rootName}:` : ''}${p.relativePath} ===\n${p.diffText}`)
+      .join('\n\n');
+    const summary =
+      typeof call.arguments.summary === 'string' && call.arguments.summary.trim()
+        ? call.arguments.summary.trim()
+        : `Apply coordinated edits across ${staged.length} file(s)`;
+
+    // Phase 2: Single coordinated approval gate for all staged multi-repo diffs
+    const approval = await this.requestApproval(requiresApproval, callbacks, {
+      toolName: call.name,
+      category: 'write',
+      summary,
+      affectedPaths,
+      proposalId: staged[0]?.id,
+      diffText: combinedDiff,
+    });
+    if (!approval.approved) {
+      for (const p of staged) this.rejectProposal(p.id, callbacks);
+      return {
+        toolCallId: call.id,
+        toolName: call.name,
+        ok: false,
+        content: approval.reason ?? `User rejected multi-file edit (${affectedPaths.join(', ')}).`,
+        error: approval.reason ?? 'Rejected by user',
+        metadata: { rejected: true, count: staged.length },
+      };
+    }
+
+    // Phase 3: Apply each validated proposal & gather per-file post-edit diagnostics
+    const appliedLabels: string[] = [];
+    const failedLabels: string[] = [];
+    const diagBlocks: string[] = [];
+    const undoIds: string[] = [];
+
+    for (const p of staged) {
+      const res = await this.acceptProposal(p.id, callbacks);
+      const label = multiRoot ? `${p.rootName}:${p.relativePath}` : p.relativePath;
+      if (res.ok) {
+        appliedLabels.push(label);
+        undoIds.push(`undo_${p.id}`);
+        try {
+          const diags = (await this.host.getDiagnostics(p.absolutePath)).filter(
+            (d) => d.severity === 'error' || d.severity === 'warning'
+          );
+          if (diags.length > 0) {
+            diagBlocks.push(
+              `Diagnostics in ${label} (${diags.length}):\n` +
+                diags
+                  .slice(0, 10)
+                  .map((d) => `  [${d.severity.toUpperCase()}] L${d.line}:${d.column} ${d.message}`)
+                  .join('\n')
+            );
+          }
+        } catch {
+          // ignore diagnostic lookup failures
+        }
+      } else {
+        failedLabels.push(`${label}: ${res.message}`);
+      }
+    }
+
+    const ok = failedLabels.length === 0;
+    const lines = [
+      `Applied multi-file edits to ${appliedLabels.length}/${staged.length} file(s): ${appliedLabels.join(', ')}`,
+    ];
+    if (failedLabels.length > 0) {
+      lines.push(`Failed:\n- ${failedLabels.join('\n- ')}`);
+    }
+    if (diagBlocks.length > 0) {
+      lines.push('', ...diagBlocks);
+    }
+
+    return {
+      toolCallId: call.id,
+      toolName: call.name,
+      ok,
+      content: lines.join('\n'),
+      error: ok ? undefined : failedLabels.join('; '),
+      metadata: {
+        appliedCount: appliedLabels.length,
+        totalCount: staged.length,
+        affectedPaths,
+        undoId: undoIds[undoIds.length - 1],
+      },
+    };
+  }
+
   private async handleCreateFile(
     call: ToolCall,
     requiresApproval: boolean,
@@ -2298,6 +2453,11 @@ export function normalizeToolArguments(toolName: string, raw: Record<string, unk
           replace: obj.replace ?? obj.new_text ?? obj.newText ?? obj.new_string ?? obj.newString ?? obj.replacement,
         };
       });
+    }
+  } else if (toolName === 'apply_multi_edit') {
+    if (!Array.isArray(args.changes)) {
+      const alias = args.files ?? args.edits ?? args.patches;
+      if (Array.isArray(alias)) args.changes = alias;
     }
   } else if (toolName === 'create_file') {
     if (args.content === undefined) {

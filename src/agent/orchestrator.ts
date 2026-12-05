@@ -85,7 +85,7 @@ export function buildSystemPrompt(opts: {
     );
   } else {
     parts.push(
-      'Current mode: AGENT. You CAN and MUST use workspace tools directly to read and edit files across all open repositories and sub-repositories. Inspect relevant files first (read_architecture / list_files / search_text / read_file), then call apply_edit (with path + search/replace, edits, startLine/endLine/replace, or newContent) to edit files—Free Code will show the user a diff and approval prompt before writing. Verify changes with diagnostics or tests in each affected repo and report actual observed results. Never claim tests passed unless you ran them and observed exit code 0.'
+      'Current mode: AGENT. Follow EVERY explicit requirement in the user prompt accurately — do not omit requested files, repos, or constraints. Inspect relevant files first (read_architecture / list_files / search_text / read_file). For single-file edits use apply_edit; when editing multiple files or multiple repositories together (e.g. frontend + backend), prefer apply_multi_edit to apply coordinated edits across all target repos cleanly in one step. Free Code will show the user a diff and approval prompt before writing. Never claim a file was edited unless apply_edit / apply_multi_edit / create_file returned ok. After editing, check any reported diagnostics or run tests in each affected repo and report actual observed results.'
     );
   }
 
@@ -742,6 +742,12 @@ function summarizeToolCall(call: ToolCall): string {
         : args.proposalId
         ? `Apply proposal ${String(args.proposalId)}`
         : `Apply edit to ${String(args.path ?? '')}`;
+    case 'apply_multi_edit': {
+      const count = Array.isArray(args.changes) ? args.changes.length : 0;
+      return typeof args.summary === 'string' && args.summary
+        ? args.summary
+        : `Apply coordinated edits across ${count || 'multiple'} file(s)`;
+    }
     case 'create_file':
       return `Create ${String(args.path ?? '')}`;
     case 'rename_file':
@@ -765,6 +771,15 @@ function extractPathsFromArgs(args: Record<string, unknown>): string[] {
   if (typeof args.fromPath === 'string' && args.fromPath) paths.push(args.fromPath);
   if (typeof args.toPath === 'string' && args.toPath) paths.push(args.toPath);
   if (typeof args.cwd === 'string' && args.cwd) paths.push(args.cwd);
+  if (Array.isArray(args.changes)) {
+    for (const item of args.changes) {
+      if (item && typeof item === 'object' && typeof (item as { path?: unknown }).path === 'string') {
+        const p = String((item as { path: string }).path);
+        const r = typeof (item as { root?: unknown }).root === 'string' ? String((item as { root: string }).root) : '';
+        paths.push(r ? `${r}:${p}` : p);
+      }
+    }
+  }
   return paths;
 }
 
