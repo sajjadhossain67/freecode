@@ -61,9 +61,16 @@ export type WebviewToHostMessage =
   | { type: 'openDiff'; proposalId: string }
   | { type: 'acceptProposal'; proposalId: string }
   | { type: 'rejectProposal'; proposalId: string }
+  | { type: 'acceptAllProposals' }
+  | { type: 'rejectAllProposals' }
   | { type: 'undoLastEdit' }
+  | { type: 'undoEditById'; undoId: string }
   | { type: 'openSettingsView'; open: boolean }
-  | { type: 'openTextInEditor'; title: string; content: string; language?: string };
+  | { type: 'openTextInEditor'; title: string; content: string; language?: string }
+  | { type: 'openFileInEditor'; relativePath: string; line?: number }
+  | { type: 'searchFiles'; query: string }
+  | { type: 'attachFilePath'; relativePath: string }
+  | { type: 'compactConversation' };
 
 export interface PendingApprovalUI {
   approvalId: string;
@@ -107,6 +114,7 @@ export interface SidebarStateSnapshot {
   statusText?: string;
   streamStartedAt?: number;
   undoCount: number;
+  checkpoints: Array<{ id: string; relativePath: string; kind: string; summary: string; timestamp: number }>;
   lastNotice?: { level: 'info' | 'warning' | 'error'; text: string };
 }
 
@@ -116,6 +124,7 @@ export type HostToWebviewMessage =
   | { type: 'activityUpdate'; activity: ToolActivityItem }
   | { type: 'connectionTestResult'; result: ConnectionTestResult }
   | { type: 'modelsDiscovered'; models: ModelInfo[]; error?: string }
+  | { type: 'fileSuggestions'; query: string; items: Array<{ label: string; path: string; rootName?: string }> }
   | { type: 'openView'; view: 'chat' | 'setup' | 'profiles' };
 
 const ALLOWED_TYPES = new Set<WebviewToHostMessage['type']>([
@@ -145,9 +154,16 @@ const ALLOWED_TYPES = new Set<WebviewToHostMessage['type']>([
   'openDiff',
   'acceptProposal',
   'rejectProposal',
+  'acceptAllProposals',
+  'rejectAllProposals',
   'undoLastEdit',
+  'undoEditById',
   'openSettingsView',
   'openTextInEditor',
+  'openFileInEditor',
+  'searchFiles',
+  'attachFilePath',
+  'compactConversation',
 ]);
 
 /**
@@ -169,6 +185,9 @@ export function validateWebviewMessage(raw: unknown): WebviewToHostMessage | und
     case 'newConversation':
     case 'undoLastEdit':
     case 'refreshActiveModels':
+    case 'acceptAllProposals':
+    case 'rejectAllProposals':
+    case 'compactConversation':
       return { type: msg.type };
     case 'sendMessage':
     case 'saveDraft':
@@ -227,6 +246,22 @@ export function validateWebviewMessage(raw: unknown): WebviewToHostMessage | und
         content: msg.content,
         language: typeof msg.language === 'string' ? msg.language : undefined,
       };
+    case 'openFileInEditor':
+      if (typeof msg.relativePath !== 'string') return undefined;
+      return {
+        type: 'openFileInEditor',
+        relativePath: msg.relativePath,
+        line: typeof msg.line === 'number' && Number.isFinite(msg.line) ? msg.line : undefined,
+      };
+    case 'searchFiles':
+      if (typeof msg.query !== 'string') return undefined;
+      return { type: 'searchFiles', query: msg.query };
+    case 'attachFilePath':
+      if (typeof msg.relativePath !== 'string') return undefined;
+      return { type: 'attachFilePath', relativePath: msg.relativePath };
+    case 'undoEditById':
+      if (typeof msg.undoId !== 'string') return undefined;
+      return { type: 'undoEditById', undoId: msg.undoId };
     default:
       return undefined;
   }

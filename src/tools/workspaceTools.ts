@@ -528,6 +528,49 @@ export class ToolDispatcher {
     return this.undoManager.undoById(undoId, this.createUndoIO());
   }
 
+  /**
+   * Fast workspace file search powering composer `@file` mention autocomplete across all open roots.
+   */
+  public async searchWorkspaceFilesForMention(query: string, maxItems = 25): Promise<Array<{ label: string; path: string; rootName?: string }>> {
+    const allRoots = this.host.getWorkspaceRoots();
+    const isMultiRoot = allRoots.length > 1;
+    const q = query.trim().toLowerCase();
+    const results: Array<{ label: string; path: string; rootName?: string; score: number }> = [];
+
+    for (const root of allRoots) {
+      const { entries } = await this.bfsListDirectory(root, root.fsPath, 800, 6);
+      for (const entry of entries) {
+        if (entry.endsWith('/')) continue;
+        const lower = entry.toLowerCase();
+        const base = path.posix.basename(lower);
+        let score = 0;
+        if (!q) {
+          score = 1;
+        } else if (base === q) {
+          score = 100;
+        } else if (base.startsWith(q)) {
+          score = 80;
+        } else if (base.includes(q)) {
+          score = 60;
+        } else if (lower.includes(q)) {
+          score = 40;
+        } else {
+          continue;
+        }
+        const displayPath = isMultiRoot ? `${root.name}:${entry}` : entry;
+        results.push({
+          label: path.posix.basename(entry),
+          path: displayPath,
+          rootName: isMultiRoot ? root.name : undefined,
+          score,
+        });
+      }
+    }
+
+    results.sort((a, b) => b.score - a.score || a.path.length - b.path.length || a.path.localeCompare(b.path));
+    return results.slice(0, maxItems).map(({ label, path: p, rootName }) => ({ label, path: p, rootName }));
+  }
+
   private createUndoIO(): UndoFileIO {
     return {
       exists: async (p) => {
@@ -1504,6 +1547,53 @@ export class ToolDispatcher {
       };
     }
 
+    // 4. Indentation-flexible unique block match (handles 2-vs-4 space or tab mismatch from any LLM
+    // while preserving the original file's exact indentation delta!)
+    const nonEmptySearch = searchLines.filter((l) => l.trim().length > 0);
+    if (nonEmptySearch.length > 0) {
+      const trimmedStarts: number[] = [];
+      for (let i = 0; i <= origLines.length - searchLines.length; i++) {
+        let allMatch = true;
+        for (let j = 0; j < searchLines.length; j++) {
+          if (origLines[i + j].trim() !== searchLines[j].trim()) {
+            allMatch = false;
+            break;
+          }
+        }
+        if (allMatch) {
+          trimmedStarts.push(i);
+        }
+      }
+      if (trimmedStarts.length === 1) {
+        const start = trimmedStarts[0];
+        const firstIdx = searchLines.findIndex((l) => l.trim().length > 0);
+        const origIndent = (origLines[start + firstIdx].match(/^\s*/) ?? [''])[0];
+        const searchIndent = (searchLines[firstIdx].match(/^\s*/) ?? [''])[0];
+        const replaceLines = replace.replace(/\r\n/g, '\n').split('\n').map((line) => {
+          if (!line.trim()) return '';
+          if (searchIndent && line.startsWith(searchIndent)) {
+            return origIndent + line.slice(searchIndent.length);
+          }
+          if (!searchIndent && origIndent) {
+            return origIndent + line;
+          }
+          return line;
+        });
+        const nextLines = [
+          ...origLines.slice(0, start),
+          ...replaceLines,
+          ...origLines.slice(start + searchLines.length),
+        ];
+        return { ok: true, updated: normalizeLineEndings(nextLines.join('\n'), eol) };
+      }
+      if (trimmedStarts.length > 1) {
+        return {
+          ok: false,
+          error: `"search" matched ${trimmedStarts.length} places (ignoring indentation). Provide more surrounding lines so the match is unique.`,
+        };
+      }
+    }
+
     return {
       ok: false,
       error: 'The "search" snippet was not found in the file. Re-read the file to get exact lines or use startLine/endLine + replace.',
@@ -1515,6 +1605,33 @@ export class ToolDispatcher {
     args: Record<string, unknown>
   ): { ok: true; proposedContent: string } | { ok: false; error: string } {
     const eol = detectLineEnding(originalContent);
+
+    // SEARCH/REPLACE conflict-marker patch blocks (Aider / Cline / Codex / Claude style):
+    // <<<<<<< SEARCH\n...\n=======\n...\n>>>>>>> REPLACE
+    const rawPatch =
+      typeof args.patch === 'string'
+        ? args.patch
+        : typeof args.diff === 'string'
+        ? args.diff
+        : typeof args.newContent === 'string' &&
+          args.newContent.includes('<<<<<<< SEARCH') &&
+          args.newContent.includes('>>>>>>> REPLACE')
+        ? args.newContent
+        : undefined;
+    if (rawPatch) {
+      const blocks = parseSearchReplaceBlocks(rawPatch);
+      if (blocks.length > 0) {
+        let current = originalContent;
+        for (let i = 0; i < blocks.length; i++) {
+          const step = this.applySingleSearchReplace(current, blocks[i].search, blocks[i].replace, eol);
+          if (!step.ok) {
+            return { ok: false, error: `patch block ${i + 1} failed: ${step.error}` };
+          }
+          current = step.updated;
+        }
+        return { ok: true, proposedContent: current };
+      }
+    }
 
     // Multi-hunk atomic edits: [{ search, replace }, ...]
     if (Array.isArray(args.edits) && args.edits.length > 0) {
@@ -1581,11 +1698,28 @@ export class ToolDispatcher {
       return { ok: false, error: 'Missing required argument "path".' };
     }
     const rootName = typeof args.root === 'string' ? args.root : undefined;
-    const resolved = resolveScopedPath(this.host.getWorkspaceRoots(), filePath, rootName);
+    let resolved = resolveScopedPath(this.host.getWorkspaceRoots(), filePath, rootName);
 
-    const open = await this.host.readOpenDocument(resolved.absolutePath);
+    let open = await this.host.readOpenDocument(resolved.absolutePath);
     if (!open && !fs.existsSync(resolved.absolutePath)) {
-      return { ok: false, error: `File "${resolved.relativePath}" does not exist. Use create_file to create a new file.` };
+      const lookup = await this.findMatchingWorkspaceFiles(filePath, rootName);
+      if (lookup.exactCaseInsensitive) {
+        resolved = resolveScopedPath(
+          this.host.getWorkspaceRoots(),
+          lookup.exactCaseInsensitive.relativePath,
+          lookup.exactCaseInsensitive.root.name
+        );
+        open = await this.host.readOpenDocument(resolved.absolutePath);
+      } else if (lookup.suggestions.length > 0) {
+        return {
+          ok: false,
+          error: `File "${resolved.relativePath}" does not exist. Did you mean one of these?\n${lookup.suggestions
+            .map((s) => `- ${s}`)
+            .join('\n')}`,
+        };
+      } else {
+        return { ok: false, error: `File "${resolved.relativePath}" does not exist. Use create_file to create a new file.` };
+      }
     }
 
     const currentContent = await this.readCurrentText(resolved.absolutePath);
@@ -1605,21 +1739,49 @@ export class ToolDispatcher {
     const baseHash = snapshot ? snapshot.hash : currentHash;
     const built = this.buildProposedContent(baseContent, args);
     if (!built.ok) {
-      // Help smaller local models recover in 1 turn by returning current contents when file is small
-      if (baseContent.length <= 8192 && built.error.includes('not found')) {
+      // Help ALL models recover in 1 turn by showing numbered current lines around the target
+      if (built.error.includes('not found')) {
         this.readSnapshots.set(path.resolve(resolved.absolutePath), {
           hash: baseHash,
           content: baseContent,
           readAt: Date.now(),
         });
-        const numbered = baseContent
+        const allLines = baseContent.split(/\r?\n/);
+        if (baseContent.length <= 8192) {
+          const numbered = allLines.map((l, idx) => `${idx + 1}: ${l}`).join('\n');
+          return {
+            ok: false,
+            error: `${built.error}\nCurrent contents of ${resolved.relativePath}:\n${numbered}\nCall apply_edit with exact search/replace, startLine/endLine+replace, or newContent.`,
+          };
+        }
+        // For large files, locate closest matching anchor line and return a 30-line numbered window
+        const searchStr =
+          typeof args.search === 'string'
+            ? args.search
+            : Array.isArray(args.edits) && typeof (args.edits[0] as { search?: unknown })?.search === 'string'
+            ? String((args.edits[0] as { search: string }).search)
+            : '';
+        const anchor = searchStr
           .split(/\r?\n/)
-          .map((l, idx) => `${idx + 1}: ${l}`)
-          .join('\n');
-        return {
-          ok: false,
-          error: `${built.error}\nCurrent contents of ${resolved.relativePath}:\n${numbered}\nCall apply_edit with exact search/replace or newContent.`,
-        };
+          .map((s) => s.trim())
+          .filter((s) => s.length >= 4)
+          .sort((a, b) => b.length - a.length)[0];
+        if (anchor) {
+          const anchorLower = anchor.toLowerCase();
+          const hitIdx = allLines.findIndex((l) => l.toLowerCase().includes(anchorLower));
+          if (hitIdx >= 0) {
+            const winStart = Math.max(0, hitIdx - 10);
+            const winEnd = Math.min(allLines.length, hitIdx + 20);
+            const snippet = allLines
+              .slice(winStart, winEnd)
+              .map((l, idx) => `${winStart + idx + 1}: ${l}`)
+              .join('\n');
+            return {
+              ok: false,
+              error: `${built.error}\nClosest matching region in ${resolved.relativePath} (lines ${winStart + 1}-${winEnd} of ${allLines.length}):\n${snippet}\nUse exact search/replace or startLine/endLine+replace.`,
+            };
+          }
+        }
       }
       return { ok: false, error: built.error };
     }
@@ -1758,11 +1920,28 @@ export class ToolDispatcher {
     }
 
     const applied = await this.acceptProposal(proposal.id, callbacks);
+    let contentMsg = applied.message;
+    if (applied.ok) {
+      try {
+        const diags = (await this.host.getDiagnostics(proposal.absolutePath)).filter(
+          (d) => d.severity === 'error' || d.severity === 'warning'
+        );
+        if (diags.length > 0) {
+          const diagSummary = diags
+            .slice(0, 15)
+            .map((d) => `  [${d.severity.toUpperCase()}] L${d.line}:${d.column} ${d.message}`)
+            .join('\n');
+          contentMsg += `\n\nDiagnostics in ${proposal.relativePath} (${diags.length}):\n${diagSummary}`;
+        }
+      } catch {
+        // ignore diagnostic lookup failures
+      }
+    }
     return {
       toolCallId: call.id,
       toolName: call.name,
       ok: applied.ok,
-      content: applied.message,
+      content: contentMsg,
       error: applied.ok ? undefined : applied.message,
       metadata: {
         proposalId: proposal.id,
@@ -2202,6 +2381,17 @@ export async function discoverNestedGitRepos(rootFsPath: string, maxDepth = 2): 
     }
   }
   return found;
+}
+
+function parseSearchReplaceBlocks(text: string): Array<{ search: string; replace: string }> {
+  const blocks: Array<{ search: string; replace: string }> = [];
+  const regex = /<<<<<<<\s*SEARCH\r?\n([\s\S]*?)\r?\n=======\r?\n([\s\S]*?)\r?\n>>>>>>>\s*REPLACE/g;
+  for (const m of text.matchAll(regex)) {
+    if (m[1].length > 0) {
+      blocks.push({ search: m[1], replace: m[2] });
+    }
+  }
+  return blocks;
 }
 
 function countOccurrences(haystack: string, needle: string): number {

@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import {
   ChatMessage,
   ConnectionTestResult,
@@ -191,7 +192,7 @@ export class GeminiAdapter implements ProviderAdapter {
       throw new Error(err.message);
     }
 
-    const parsed = JSON.parse(body) as {
+    let parsed: {
       models?: Array<{
         name?: string;
         displayName?: string;
@@ -199,6 +200,11 @@ export class GeminiAdapter implements ProviderAdapter {
         supportedGenerationMethods?: string[];
       }>;
     };
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      throw new Error(`Gemini endpoint ${res.host} returned non-JSON from /models.`);
+    }
     return (parsed.models ?? [])
       .filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
       .map((m) => {
@@ -387,6 +393,7 @@ export class GeminiAdapter implements ProviderAdapter {
     }
 
     // SSE stream parsing
+    const decoder = new StringDecoder('utf8');
     let buffer = '';
     let errored = false;
     try {
@@ -406,7 +413,7 @@ export class GeminiAdapter implements ProviderAdapter {
           };
           return;
         }
-        buffer += Buffer.isBuffer(rawChunk) ? rawChunk.toString('utf8') : String(rawChunk);
+        buffer += Buffer.isBuffer(rawChunk) ? decoder.write(rawChunk) : String(rawChunk);
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? '';
 

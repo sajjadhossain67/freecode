@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import {
   ChatMessage,
   ConnectionTestResult,
@@ -251,6 +252,7 @@ export class AnthropicAdapter implements ProviderAdapter {
     let finishReason: FinishReason = 'stop';
     let rawReason: string | undefined;
 
+    const decoder = new StringDecoder('utf8');
     try {
       for await (const rawChunk of response.stream) {
         if (request.signal?.aborted) {
@@ -268,7 +270,7 @@ export class AnthropicAdapter implements ProviderAdapter {
           };
           return;
         }
-        buffer += Buffer.isBuffer(rawChunk) ? rawChunk.toString('utf8') : String(rawChunk);
+        buffer += Buffer.isBuffer(rawChunk) ? decoder.write(rawChunk) : String(rawChunk);
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? '';
 

@@ -83,6 +83,18 @@ export function resolveScopedPath(
 
   let selectedRoot = roots[0];
   let cleanedInput = inputPath.trim();
+  // Strip accidental surrounding quotes/backticks or leading @ mention token from LLM tool calls
+  if (
+    cleanedInput.length >= 2 &&
+    ((cleanedInput.startsWith('"') && cleanedInput.endsWith('"')) ||
+      (cleanedInput.startsWith("'") && cleanedInput.endsWith("'")) ||
+      (cleanedInput.startsWith('`') && cleanedInput.endsWith('`')))
+  ) {
+    cleanedInput = cleanedInput.slice(1, -1).trim();
+  }
+  if (cleanedInput.startsWith('@') && !fs.existsSync(path.join(selectedRoot.fsPath, cleanedInput))) {
+    cleanedInput = cleanedInput.slice(1).trim();
+  }
 
   if (preferredRootName) {
     const found = roots.find(

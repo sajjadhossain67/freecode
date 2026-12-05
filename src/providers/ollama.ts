@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import {
   ChatMessage,
   ConnectionTestResult,
@@ -152,11 +153,15 @@ export class OllamaAdapter implements ProviderAdapter {
         });
         const fbBody = await readFullBody(fbRes.stream);
         if (fbRes.statusCode >= 200 && fbRes.statusCode < 300) {
-          const parsedFb = JSON.parse(fbBody) as { data?: Array<{ id?: string }> };
-          return (parsedFb.data ?? [])
-            .filter((m) => typeof m.id === 'string' && m.id.length > 0)
-            .map((m) => ({ id: m.id!, name: m.id!, raw: m as Record<string, unknown> }))
-            .sort((a, b) => a.id.localeCompare(b.id));
+          try {
+            const parsedFb = JSON.parse(fbBody) as { data?: Array<{ id?: string }> };
+            return (parsedFb.data ?? [])
+              .filter((m) => typeof m.id === 'string' && m.id.length > 0)
+              .map((m) => ({ id: m.id!, name: m.id!, raw: m as Record<string, unknown> }))
+              .sort((a, b) => a.id.localeCompare(b.id));
+          } catch {
+            throw new Error(`Endpoint ${res.host} returned non-JSON from /v1/models.`);
+          }
         }
       }
       const err = classifyHttpError(res.statusCode, body, {
@@ -167,7 +172,12 @@ export class OllamaAdapter implements ProviderAdapter {
       throw new Error(err.message);
     }
 
-    const parsed = JSON.parse(body) as { models?: Array<{ name?: string; model?: string; details?: Record<string, unknown> }> };
+    let parsed: { models?: Array<{ name?: string; model?: string; details?: Record<string, unknown> }> };
+    try {
+      parsed = JSON.parse(body) as { models?: Array<{ name?: string; model?: string; details?: Record<string, unknown> }> };
+    } catch {
+      throw new Error(`Ollama endpoint ${res.host} returned non-JSON from /api/tags.`);
+    }
     const list = parsed.models ?? [];
     return list
       .map((m) => ({
@@ -323,6 +333,7 @@ export class OllamaAdapter implements ProviderAdapter {
       }
     };
 
+    const decoder = new StringDecoder('utf8');
     try {
       for await (const rawChunk of response.stream) {
         if (request.signal?.aborted) {
@@ -340,7 +351,7 @@ export class OllamaAdapter implements ProviderAdapter {
           };
           return;
         }
-        buffer += Buffer.isBuffer(rawChunk) ? rawChunk.toString('utf8') : String(rawChunk);
+        buffer += Buffer.isBuffer(rawChunk) ? decoder.write(rawChunk) : String(rawChunk);
         let newlineIdx = buffer.indexOf('\n');
         while (newlineIdx !== -1) {
           const line = buffer.slice(0, newlineIdx);
@@ -351,6 +362,7 @@ export class OllamaAdapter implements ProviderAdapter {
           newlineIdx = buffer.indexOf('\n');
         }
       }
+      buffer += decoder.end();
       if (buffer.trim()) {
         for (const ev of processLine(buffer)) {
           yield ev;

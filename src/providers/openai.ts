@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import { URL } from 'node:url';
 import {
   ChatMessage,
@@ -146,7 +147,12 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
       throw new Error(err.message);
     }
 
-    const parsed = JSON.parse(body) as { data?: Array<{ id?: string; context_length?: number; max_model_len?: number }> };
+    let parsed: { data?: Array<{ id?: string; context_length?: number; max_model_len?: number }> };
+    try {
+      parsed = JSON.parse(body) as { data?: Array<{ id?: string; context_length?: number; max_model_len?: number }> };
+    } catch {
+      throw new Error(`Endpoint ${res.host} returned non-JSON from /models.`);
+    }
     const list = Array.isArray(parsed.data) ? parsed.data : [];
     return list
       .filter((m) => typeof m.id === 'string' && m.id.length > 0)
@@ -228,6 +234,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
     let lastRawReason: string | undefined;
     let sawRefusal = false;
 
+    const decoder = new StringDecoder('utf8');
     try {
       for await (const rawChunk of response.stream) {
         if (request.signal?.aborted) {
@@ -245,7 +252,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
           };
           return;
         }
-        buffer += Buffer.isBuffer(rawChunk) ? rawChunk.toString('utf8') : String(rawChunk);
+        buffer += Buffer.isBuffer(rawChunk) ? decoder.write(rawChunk) : String(rawChunk);
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? '';
 

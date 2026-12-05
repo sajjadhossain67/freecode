@@ -14,7 +14,7 @@ import {
   ToolCall,
   TransportPolicy,
 } from '../types';
-import { getEffectiveCapabilities, ProviderAdapter } from '../providers/base';
+import { getEffectiveCapabilities, normalizeThrownError, ProviderAdapter } from '../providers/base';
 import { formatDestinationHost } from '../security/transport';
 import { getToolDefinitions, ToolDispatchCallbacks, ToolDispatcher } from '../tools/workspaceTools';
 import { getTextOnlySchemaDoc, parseInlineXmlToolCalls, parseTextOnlyEditProposal } from './structuredFallback';
@@ -282,46 +282,55 @@ export class AgentOrchestrator {
           ? workingMessages
           : mapMessagesForTextOnlyMode(workingMessages);
 
-        for await (const ev of input.adapter.chat({
-          profile: input.profile,
-          credentials: input.credentials,
-          messages: outboundMessages,
-          tools,
-          stream: caps.streaming,
-          policy: input.policy,
-          signal,
-        })) {
-          if (this.stopRequested || signal.aborted) {
-            finishReason = 'cancelled';
-            break;
-          }
-
-          if (ev.type === 'text_delta') {
-            assistantText += ev.text;
-            callbacks.onTextDelta?.(assistantMsgId, ev.text, assistantText);
-          } else if (ev.type === 'tool_call_delta') {
-            let existing = deltaToolCalls.get(ev.index);
-            if (!existing) {
-              existing = {
-                id: ev.id ?? `call_${ev.index}_${crypto.randomBytes(3).toString('hex')}`,
-                name: '',
-                argumentsBuffer: '',
-              };
-              deltaToolCalls.set(ev.index, existing);
+        try {
+          for await (const ev of input.adapter.chat({
+            profile: input.profile,
+            credentials: input.credentials,
+            messages: outboundMessages,
+            tools,
+            stream: caps.streaming,
+            policy: input.policy,
+            signal,
+          })) {
+            if (this.stopRequested || signal.aborted) {
+              finishReason = 'cancelled';
+              break;
             }
-            if (ev.id) existing.id = ev.id;
-            if (ev.name) existing.name += ev.name;
-            if (ev.argumentsDelta) existing.argumentsBuffer += ev.argumentsDelta;
-          } else if (ev.type === 'tool_call_complete') {
-            completedToolCalls.push(ev.toolCall);
-          } else if (ev.type === 'usage') {
-            usage = ev.usage;
-          } else if (ev.type === 'done') {
-            finishReason = ev.finishReason;
-          } else if (ev.type === 'error') {
-            streamError = ev.error;
-            finishReason = ev.error.code === 'cancelled' ? 'cancelled' : 'error';
+
+            if (ev.type === 'text_delta') {
+              assistantText += ev.text;
+              callbacks.onTextDelta?.(assistantMsgId, ev.text, assistantText);
+            } else if (ev.type === 'tool_call_delta') {
+              let existing = deltaToolCalls.get(ev.index);
+              if (!existing) {
+                existing = {
+                  id: ev.id ?? `call_${ev.index}_${crypto.randomBytes(3).toString('hex')}`,
+                  name: '',
+                  argumentsBuffer: '',
+                };
+                deltaToolCalls.set(ev.index, existing);
+              }
+              if (ev.id) existing.id = ev.id;
+              if (ev.name) existing.name += ev.name;
+              if (ev.argumentsDelta) existing.argumentsBuffer += ev.argumentsDelta;
+            } else if (ev.type === 'tool_call_complete') {
+              completedToolCalls.push(ev.toolCall);
+            } else if (ev.type === 'usage') {
+              usage = ev.usage;
+            } else if (ev.type === 'done') {
+              finishReason = ev.finishReason;
+            } else if (ev.type === 'error') {
+              streamError = ev.error;
+              finishReason = ev.error.code === 'cancelled' ? 'cancelled' : 'error';
+            }
           }
+        } catch (err) {
+          streamError = normalizeThrownError(err, {
+            host,
+            modelId: input.profile.modelId,
+            protocol: input.profile.protocol,
+          });
+          finishReason = streamError.code === 'cancelled' ? 'cancelled' : 'error';
         }
 
         if (this.stopRequested || signal.aborted || streamError?.code === 'cancelled') {
@@ -455,6 +464,7 @@ export class AgentOrchestrator {
           assembledCalls.length === 0 &&
           malformedCallErrors.length === 0 &&
           (assistantText.includes('<tool_call>') ||
+            assistantText.includes('<function_call>') ||
             (assistantText.includes('"name"') &&
               (assistantText.includes('"arguments"') ||
                 assistantText.includes('"parameters"') ||

@@ -380,8 +380,8 @@ export function parseInlineXmlToolCalls(responseText: string): {
     });
   };
 
-  // 1. Explicit <tool_call>...</tool_call> blocks
-  const xmlRegex = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  // 1. Explicit <tool_call>...</tool_call> or <function_call>...</function_call> blocks
+  const xmlRegex = /<(?:tool_call|function_call)>\s*([\s\S]*?)\s*<\/(?:tool_call|function_call)>/gi;
   for (const m of responseText.matchAll(xmlRegex)) {
     const inner = m[1].trim();
     const objs = extractBalancedJsonObjects(inner);

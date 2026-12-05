@@ -20,6 +20,7 @@ import { PersistenceStore } from '../persistence/store';
 import { createProfileFromPreset, getProviderAdapter, PROVIDER_PRESETS } from '../providers/registry';
 import { SecretManager } from '../security/secrets';
 import { formatDestinationHost } from '../security/transport';
+import { resolveScopedPath } from '../security/pathGuard';
 import { summarizeWorkspaceArchitecture, ToolDispatcher } from '../tools/workspaceTools';
 import { VSCodeWorkspaceHost } from './vscodeHost';
 import {
@@ -81,7 +82,16 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
         this.log('Rejected invalid message from webview.');
         return;
       }
-      void this.handleMessage(msg);
+      void this.handleMessage(msg).catch((err) => {
+        const detail = this.secrets.redact(err instanceof Error ? err.message : String(err));
+        this.log(`Unhandled error handling webview message "${msg.type}": ${detail}`);
+        this.isStreaming = false;
+        this.streamStartedAt = undefined;
+        this.statusText = undefined;
+        this.pendingApproval = undefined;
+        this.lastNotice = { level: 'error', text: `Action failed: ${detail}` };
+        void this.pushState();
+      });
     });
 
     webviewView.onDidDispose(() => {
@@ -321,6 +331,17 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
       statusText: this.statusText,
       streamStartedAt: this.streamStartedAt,
       undoCount: this.dispatcher.undoManager.listEntries().length,
+      checkpoints: this.dispatcher.undoManager
+        .listEntries()
+        .slice(-12)
+        .reverse()
+        .map((e) => ({
+          id: e.id,
+          relativePath: e.relativePath,
+          kind: e.kind,
+          summary: e.summary,
+          timestamp: e.timestamp,
+        })),
       lastNotice: this.lastNotice,
     };
 
@@ -479,9 +500,49 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
         await this.handleRejectProposal(msg.proposalId);
         return;
 
+      case 'acceptAllProposals': {
+        const pending = this.dispatcher.getPendingProposals();
+        let applied = 0;
+        const errors: string[] = [];
+        for (const p of pending) {
+          const res = await this.dispatcher.acceptProposal(p.id);
+          if (res.ok) applied++;
+          else errors.push(res.message);
+        }
+        this.lastNotice = {
+          level: errors.length > 0 ? 'warning' : 'info',
+          text:
+            errors.length > 0
+              ? `Applied ${applied} edit(s); ${errors.length} failed: ${errors[0]}`
+              : `Applied all ${applied} pending edit(s).`,
+        };
+        await this.pushState();
+        return;
+      }
+
+      case 'rejectAllProposals': {
+        const pending = this.dispatcher.getPendingProposals();
+        for (const p of pending) {
+          this.dispatcher.rejectProposal(p.id);
+        }
+        this.lastNotice = { level: 'info', text: `Rejected ${pending.length} pending edit proposal(s).` };
+        await this.pushState();
+        return;
+      }
+
       case 'undoLastEdit':
         await this.undoLastEdit();
         return;
+
+      case 'undoEditById': {
+        const outcome = await this.dispatcher.undoEditById(msg.undoId);
+        this.lastNotice = {
+          level: outcome.ok ? 'info' : 'warning',
+          text: outcome.message,
+        };
+        await this.pushState();
+        return;
+      }
 
       case 'openSettingsView':
         this.postMessage({ type: 'openView', view: msg.open ? 'profiles' : 'chat' });
@@ -493,6 +554,43 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
           content: msg.content,
         });
         await vscode.window.showTextDocument(doc, { preview: false });
+        return;
+      }
+
+      case 'openFileInEditor': {
+        try {
+          const resolved = resolveScopedPath(this.host.getWorkspaceRoots(), msg.relativePath);
+          const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(resolved.absolutePath));
+          const editor = await vscode.window.showTextDocument(doc, { preview: false });
+          if (msg.line && msg.line > 0) {
+            const pos = new vscode.Position(Math.max(0, msg.line - 1), 0);
+            editor.selection = new vscode.Selection(pos, pos);
+            editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+          }
+        } catch (err) {
+          this.lastNotice = {
+            level: 'warning',
+            text: `Could not open "${msg.relativePath}": ${err instanceof Error ? err.message : String(err)}`,
+          };
+          await this.pushState();
+        }
+        return;
+      }
+
+      case 'searchFiles': {
+        const items = await this.dispatcher.searchWorkspaceFilesForMention(msg.query, 20);
+        this.postMessage({ type: 'fileSuggestions', query: msg.query, items });
+        return;
+      }
+
+      case 'attachFilePath': {
+        await this.attachWorkspaceFileByPath(msg.relativePath);
+        await this.pushState();
+        return;
+      }
+
+      case 'compactConversation': {
+        await this.handleCompactConversation();
         return;
       }
     }
@@ -728,9 +826,126 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
     }
   }
 
+  private async attachWorkspaceFileByPath(rawRelPath: string): Promise<boolean> {
+    const conv = await this.ensureConversation();
+    const roots = this.host.getWorkspaceRoots();
+    if (roots.length === 0) return false;
+    try {
+      const resolved = resolveScopedPath(roots, rawRelPath);
+      if (conv.attachments.some((a) => a.relativePath === resolved.relativePath && a.rootPath === resolved.root.fsPath)) {
+        return true;
+      }
+      const open = await this.host.readOpenDocument(resolved.absolutePath);
+      let content: string;
+      if (open) {
+        content = open.content;
+      } else {
+        const stat = await fs.promises.stat(resolved.absolutePath);
+        if (!stat.isFile()) return false;
+        content = await fs.promises.readFile(resolved.absolutePath, 'utf8');
+      }
+      const maxAttach = Math.max(this.getBudgets().maxOutputBytes, 65_536);
+      const capped = content.length > maxAttach ? content.slice(0, maxAttach) + '\n...[truncated]' : content;
+      const isMultiRoot = roots.length > 1;
+      conv.attachments.push({
+        id: `att_${crypto.randomBytes(4).toString('hex')}`,
+        kind: 'file',
+        label: isMultiRoot ? `[${resolved.root.name}] ${path.basename(resolved.relativePath)}` : path.basename(resolved.relativePath),
+        rootName: isMultiRoot ? resolved.root.name : undefined,
+        relativePath: resolved.relativePath,
+        rootPath: resolved.root.fsPath,
+        startLine: 1,
+        endLine: capped.split(/\r?\n/).length,
+        content: capped,
+        estimatedTokens: estimateTokens(capped),
+        truncated: content.length > maxAttach,
+      });
+      await this.store.saveConversation(conv);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async handleCompactConversation(): Promise<void> {
+    const conv = await this.ensureConversation();
+    if (conv.messages.length <= 4) {
+      this.lastNotice = { level: 'info', text: 'Conversation is already short; nothing to compact.' };
+      await this.pushState();
+      return;
+    }
+    const kept = conv.messages.slice(-4);
+    const older = conv.messages.slice(0, -4);
+    const lines = older.map((m) => {
+      const snip = m.content.replace(/\s+/g, ' ').trim().slice(0, 180);
+      return `- ${m.role}${m.toolName ? `(${m.toolName})` : ''}: ${snip}${m.content.length > 180 ? '…' : ''}`;
+    });
+    const combined = [conv.summary, ...lines].filter(Boolean).join('\n');
+    conv.summary = combined.length > 6000 ? combined.slice(combined.length - 6000) : combined;
+    conv.messages = kept;
+    await this.store.saveConversation(conv);
+    this.lastNotice = {
+      level: 'info',
+      text: `Compacted ${older.length} earlier message(s) into an inspectable summary (view in Context).`,
+    };
+    await this.pushState();
+  }
+
   private async handleSendMessage(rawText: string): Promise<void> {
-    const text = rawText.trim();
+    let text = rawText.trim();
     if (!text || this.isStreaming) return;
+
+    const conv = await this.ensureConversation();
+
+    // Slash commands (Claude Code / Codex / Antigravity style)
+    if (text.startsWith('/')) {
+      const match = text.match(/^\/([a-z-]+)(?:\s+([\s\S]*))?$/i);
+      const cmd = match?.[1]?.toLowerCase();
+      const rest = (match?.[2] ?? '').trim();
+
+      if (cmd === 'clear' || cmd === 'new') {
+        await this.startNewChat();
+        return;
+      }
+      if (cmd === 'undo') {
+        await this.undoLastEdit();
+        return;
+      }
+      if (cmd === 'model' || cmd === 'providers') {
+        await this.openConfigureProvider();
+        return;
+      }
+      if (cmd === 'compact') {
+        await this.handleCompactConversation();
+        return;
+      }
+      if (cmd === 'ask' || cmd === 'plan' || cmd === 'agent') {
+        conv.mode = cmd;
+        conv.draft = '';
+        await this.store.saveConversation(conv);
+        if (!rest) {
+          this.lastNotice = { level: 'info', text: `Switched to ${cmd.toUpperCase()} mode.` };
+          await this.pushState();
+          return;
+        }
+        text = rest;
+      } else if (cmd === 'diff') {
+        text =
+          rest ||
+          'Inspect Git status and diffs across all open repositories and summarize current uncommitted changes.';
+      } else if (cmd === 'review') {
+        await this.handleAttachContext('git-diff');
+        text =
+          rest ||
+          'Review the current uncommitted Git changes across all repositories for bugs, regressions, edge cases, and security issues.';
+      } else if (cmd === 'fix') {
+        conv.mode = 'agent';
+        await this.handleAttachContext('diagnostics');
+        text =
+          rest ||
+          'Inspect the attached VS Code diagnostics/errors and fix them in the codebase, then verify with diagnostics or tests.';
+      }
+    }
 
     const profile = this.store.getActiveProfile();
     if (!profile) {
@@ -739,7 +954,15 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
       return;
     }
 
-    const conv = await this.ensureConversation();
+    // Resolve inline @file mentions (supports @"path with spaces" or @relative/path.ts)
+    const mentionRegex = /@"([^"]+)"|@([A-Za-z0-9_./\\:-]+\.[A-Za-z0-9]+)/g;
+    for (const m of text.matchAll(mentionRegex)) {
+      const candidate = (m[1] ?? m[2] ?? '').trim();
+      if (candidate) {
+        await this.attachWorkspaceFileByPath(candidate);
+      }
+    }
+
     if (conv.messages.length === 0 && conv.title === 'New Chat') {
       conv.title = text.slice(0, 60) + (text.length > 60 ? '…' : '');
     }
@@ -784,141 +1007,157 @@ export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private async runAgentTurn(conv: Conversation, profile: ProviderProfile, fallbackDraft: string): Promise<void> {
-    const creds = await this.secrets.resolveCredentials(profile);
-    const adapter = getProviderAdapter(profile.protocol);
-    const compacted = compactHistoryForBudget(conv.messages, conv.attachments, profile, conv.summary);
-    if (compacted.compactedCount > 0) {
-      conv.summary = compacted.summaryText;
-    }
-
-    const roots = this.host.getWorkspaceRoots();
-    const workspaceSummary = await summarizeWorkspaceArchitecture(roots);
-
+    let sensitiveValues: string[] = [];
     this.isStreaming = true;
     this.streamStartedAt = Date.now();
     this.statusText = `Connecting to ${profile.modelId} @ ${formatDestinationHost(profile.baseUrl)}…`;
     await this.pushState();
 
-    const outcome = await this.orchestrator.run(
-      {
-        mode: conv.mode,
-        profile,
-        credentials: creds,
-        adapter,
-        policy: this.getTransportPolicy(),
-        permissions: this.getPermissionSettings(conv.mode),
-        budgets: this.getBudgets(),
-        history: compacted.messages,
-        attachments: conv.attachments,
-        summary: compacted.summaryText,
-        approvedPlan: conv.planApproved ? conv.planText : undefined,
-        workspaceSummary,
-      },
-      {
-        redact: (s) => this.secrets.redact(s, creds.sensitiveValues),
-        onTextDelta: (messageId, delta, fullText) => {
-          this.statusText = `Streaming from ${profile.modelId}…`;
-          this.postMessage({ type: 'streamDelta', messageId, delta, fullText });
+    try {
+      const creds = await this.secrets.resolveCredentials(profile);
+      sensitiveValues = creds.sensitiveValues;
+      const adapter = getProviderAdapter(profile.protocol);
+      const compacted = compactHistoryForBudget(conv.messages, conv.attachments, profile, conv.summary);
+      if (compacted.compactedCount > 0) {
+        conv.summary = compacted.summaryText;
+      }
+
+      const roots = this.host.getWorkspaceRoots();
+      let workspaceSummary: string | undefined;
+      try {
+        workspaceSummary = await summarizeWorkspaceArchitecture(roots);
+      } catch (err) {
+        this.log(`Workspace architecture summary failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+
+      const outcome = await this.orchestrator.run(
+        {
+          mode: conv.mode,
+          profile,
+          credentials: creds,
+          adapter,
+          policy: this.getTransportPolicy(),
+          permissions: this.getPermissionSettings(conv.mode),
+          budgets: this.getBudgets(),
+          history: compacted.messages,
+          attachments: conv.attachments,
+          summary: compacted.summaryText,
+          approvedPlan: conv.planApproved ? conv.planText : undefined,
+          workspaceSummary,
         },
-        onStatus: (status) => {
-          this.statusText = status;
-          void this.pushState();
-        },
-        onToolActivity: (activity) => {
-          const idx = conv.activities.findIndex((a) => a.id === activity.id);
-          if (idx >= 0) conv.activities[idx] = activity;
-          else conv.activities.push(activity);
-          this.postMessage({ type: 'activityUpdate', activity });
-        },
-        onProposalCreated: () => {
-          void this.pushState();
-        },
-        onProposalUpdated: () => {
-          void this.pushState();
-        },
-        onApprovalRequest: async (req) => {
-          const approvalId = `appr_${crypto.randomBytes(4).toString('hex')}`;
-          this.statusText = `Waiting for your approval: ${req.summary}`;
-          return new Promise((resolve) => {
-            this.pendingApproval = {
-              ui: {
-                approvalId,
-                toolName: req.toolName,
-                category: req.category,
-                summary: req.summary,
-                affectedPaths: req.affectedPaths,
-                proposalId: req.proposalId,
-                diffText: req.diffText,
-                commandDetails: req.commandDetails,
-              },
-              resolve: (decision) => {
-                this.statusText = decision.approved ? `Executing ${req.toolName}…` : `Rejected ${req.toolName}`;
-                resolve(decision);
-              },
-            };
+        {
+          redact: (s) => this.secrets.redact(s, creds.sensitiveValues),
+          onTextDelta: (messageId, delta, fullText) => {
+            this.statusText = `Streaming from ${profile.modelId}…`;
+            this.postMessage({ type: 'streamDelta', messageId, delta, fullText });
+          },
+          onStatus: (status) => {
+            this.statusText = status;
             void this.pushState();
-          });
-        },
+          },
+          onToolActivity: (activity) => {
+            const idx = conv.activities.findIndex((a) => a.id === activity.id);
+            if (idx >= 0) conv.activities[idx] = activity;
+            else conv.activities.push(activity);
+            this.postMessage({ type: 'activityUpdate', activity });
+          },
+          onProposalCreated: () => {
+            void this.pushState();
+          },
+          onProposalUpdated: () => {
+            void this.pushState();
+          },
+          onApprovalRequest: async (req) => {
+            const approvalId = `appr_${crypto.randomBytes(4).toString('hex')}`;
+            this.statusText = `Waiting for your approval: ${req.summary}`;
+            return new Promise((resolve) => {
+              this.pendingApproval = {
+                ui: {
+                  approvalId,
+                  toolName: req.toolName,
+                  category: req.category,
+                  summary: req.summary,
+                  affectedPaths: req.affectedPaths,
+                  proposalId: req.proposalId,
+                  diffText: req.diffText,
+                  commandDetails: req.commandDetails,
+                },
+                resolve: (decision) => {
+                  this.statusText = decision.approved ? `Executing ${req.toolName}…` : `Rejected ${req.toolName}`;
+                  resolve(decision);
+                },
+              };
+              void this.pushState();
+            });
+          },
+        }
+      );
+
+      for (const m of outcome.newMessages) {
+        if (m.error) {
+          m.error.message = this.secrets.redact(m.error.message, creds.sensitiveValues);
+        }
+        conv.messages.push(m);
       }
-    );
 
-    this.isStreaming = false;
-    this.streamStartedAt = undefined;
-    this.statusText = undefined;
-    this.pendingApproval = undefined;
-
-    for (const m of outcome.newMessages) {
-      if (m.error) {
-        m.error.message = this.secrets.redact(m.error.message, creds.sensitiveValues);
+      // In Plan mode, capture latest assistant response as editable plan text
+      if (conv.mode === 'plan' && outcome.status === 'completed') {
+        const lastAsst = [...outcome.newMessages].reverse().find((m) => m.role === 'assistant');
+        if (lastAsst?.content.trim()) {
+          conv.planText = lastAsst.content;
+          conv.planApproved = false;
+        }
       }
-      conv.messages.push(m);
-    }
 
-    // In Plan mode, capture latest assistant response as editable plan text
-    if (conv.mode === 'plan' && outcome.status === 'completed') {
-      const lastAsst = [...outcome.newMessages].reverse().find((m) => m.role === 'assistant');
-      if (lastAsst?.content.trim()) {
-        conv.planText = lastAsst.content;
-        conv.planApproved = false;
+      // Preserve the user's draft after failures so nothing is lost
+      if (outcome.status === 'error') {
+        conv.draft = fallbackDraft;
+        this.lastNotice = {
+          level: 'error',
+          text: `${outcome.error?.code ?? 'error'}: ${this.secrets.redact(
+            outcome.error?.message ?? 'Request failed.',
+            creds.sensitiveValues
+          )}`,
+        };
+      } else if (outcome.status === 'stopped') {
+        const cmdSummary = outcome.stopDetails?.terminatedCommands?.length
+          ? ` Commands terminated: ${outcome.stopDetails.terminatedCommands
+              .map((c) => `${c.command} (${c.terminated ? 'terminated' : 'termination unconfirmed'})`)
+              .join(', ')}.`
+          : '';
+        this.lastNotice = {
+          level: 'warning',
+          text: `Stopped.${outcome.stopDetails?.streamAborted ? ' Active stream cancelled.' : ''}${cmdSummary}`,
+        };
+      } else if (outcome.status === 'budget_reached') {
+        this.lastNotice = {
+          level: 'warning',
+          text: `Paused after reaching configured agent budget (${outcome.stepsExecuted} steps, ${Math.round(
+            outcome.elapsedMs / 1000
+          )}s).`,
+        };
+      } else if (outcome.status === 'repeated_call_stopped') {
+        this.lastNotice = {
+          level: 'warning',
+          text: 'Stopped because the model repeated the exact same tool call multiple times.',
+        };
       }
-    }
-
-    // Preserve the user's draft after failures so nothing is lost
-    if (outcome.status === 'error') {
+    } catch (err) {
+      const detail = this.secrets.redact(err instanceof Error ? err.message : String(err), sensitiveValues);
+      this.log(`Agent turn runtime error: ${detail}`);
       conv.draft = fallbackDraft;
       this.lastNotice = {
         level: 'error',
-        text: `${outcome.error?.code ?? 'error'}: ${this.secrets.redact(
-          outcome.error?.message ?? 'Request failed.',
-          creds.sensitiveValues
-        )}`,
+        text: `Runtime error: ${detail}`,
       };
-    } else if (outcome.status === 'stopped') {
-      const cmdSummary = outcome.stopDetails?.terminatedCommands?.length
-        ? ` Commands terminated: ${outcome.stopDetails.terminatedCommands
-            .map((c) => `${c.command} (${c.terminated ? 'terminated' : 'termination unconfirmed'})`)
-            .join(', ')}.`
-        : '';
-      this.lastNotice = {
-        level: 'warning',
-        text: `Stopped.${outcome.stopDetails?.streamAborted ? ' Active stream cancelled.' : ''}${cmdSummary}`,
-      };
-    } else if (outcome.status === 'budget_reached') {
-      this.lastNotice = {
-        level: 'warning',
-        text: `Paused after reaching configured agent budget (${outcome.stepsExecuted} steps, ${Math.round(
-          outcome.elapsedMs / 1000
-        )}s).`,
-      };
-    } else if (outcome.status === 'repeated_call_stopped') {
-      this.lastNotice = {
-        level: 'warning',
-        text: 'Stopped because the model repeated the exact same tool call multiple times.',
-      };
+    } finally {
+      this.isStreaming = false;
+      this.streamStartedAt = undefined;
+      this.statusText = undefined;
+      this.pendingApproval = undefined;
+      await this.store.saveConversation(conv);
+      await this.pushState();
     }
-
-    await this.store.saveConversation(conv);
-    await this.pushState();
   }
 
   private async handleStop(): Promise<void> {
