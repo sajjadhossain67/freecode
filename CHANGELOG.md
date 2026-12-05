@@ -12,4 +12,4 @@ All notable changes to **Free Code** will be documented in this file.
 - Automatic fallback to text-only tool calling and structured `freecode-proposal` edits for endpoints/models without native tool support, plus inline JSON tool-call extraction for local abliterated/GGUF models.
 - Large-file chunked reading (up to 50 MB) with line-boundary pagination, smart sub-repo path lookup, automatic `context_overflow` compaction recovery, and full big-text reader controls (**Show All / Collapse**, **Wrap / No-Wrap**, **Copy**, and **Open in Editor**).
 - Secure credential isolation via **VS Code SecretStorage** with automatic log/export redaction and zero telemetry.
-- **Deep Dive** brand emblem (`media/icon.png`, `media/icon.ico`, `media/freecode-activity.svg`).
+- Winged-F freedom emblem (`media/icon.png`, `media/icon.ico`, `media/freecode-activity.svg`).

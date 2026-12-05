@@ -9,7 +9,7 @@ import { OpenAICompatibleAdapter } from '../../src/providers/openai';
 import { classifyHttpError } from '../../src/providers/base';
 import { createProfileFromPreset, getAllProviderPresets, PROVIDER_PRESETS } from '../../src/providers/registry';
 import { evaluateModelRecommendation } from '../../src/agent/modelAdvisor';
-import { parseInlineXmlToolCalls } from '../../src/agent/structuredFallback';
+import { parseInlineXmlToolCalls, parseTextOnlyEditProposal } from '../../src/agent/structuredFallback';
 import { NodeWorkspaceHost, summarizeWorkspaceArchitecture, ToolDispatcher } from '../../src/tools/workspaceTools';
 import { AgentOrchestrator } from '../../src/agent/orchestrator';
 import { ProviderProfile } from '../../src/types';
@@ -938,4 +938,31 @@ test('Model Advisor recommends stronger model for complex multi-repo work and pr
     estimatedPromptTokens: 8000,
   });
   assert.equal(frontierRec, undefined);
+
+  // 4. Uncensored 24B text-only model (Dolphin Venice) is NOT nagged, and presets + <think>/unclosed tool calls work smoothly
+  assert.ok(PROVIDER_PRESETS.some((p) => p.id === 'ollama-uncensored-local'));
+  assert.ok(PROVIDER_PRESETS.some((p) => p.id === 'openrouter-uncensored'));
+  const dolphinRec = evaluateModelRecommendation({
+    mode: 'agent',
+    activeProfile: createProfileFromPreset('openrouter-uncensored', { id: 'p-dolph' }),
+    allProfiles: [smallLocal],
+    discoveredModels: [],
+    promptText: 'Update frontend and backend configs across both repos',
+    repoCount: 2,
+    estimatedPromptTokens: 4000,
+  });
+  assert.equal(dolphinRec, undefined, '24B uncensored text-only model should not be penalized for text-tool mode');
+
+  const thinkPlusUnclosed = parseInlineXmlToolCalls(
+    '<think>Maybe I should call {"name": "delete_file", "arguments": {"path": "x"}}? No, just read README.md.</think>\n<tool_call>\n{"name": "read_file", "arguments": {"path": "README.md"}}'
+  );
+  assert.equal(thinkPlusUnclosed.calls.length, 1);
+  assert.equal(thinkPlusUnclosed.calls[0].name, 'read_file');
+
+  const applyProp = parseTextOnlyEditProposal(
+    '```freecode-proposal\n{"freecode_proposal": {"action": "apply_edit", "path": "a.ts", "search": "1", "replace": "2"}}\n```'
+  );
+  assert.equal(applyProp.found, true);
+  assert.equal(applyProp.valid, true);
+  assert.equal(applyProp.toolCall?.name, 'apply_edit');
 });

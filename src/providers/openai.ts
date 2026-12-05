@@ -174,6 +174,10 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
       messages: mapMessagesToOpenAI(request.messages),
       stream: request.stream,
     };
+    if (host.toLowerCase().includes('venice.ai')) {
+      // Prevent Venice AI from injecting a default system prompt that interferes with coding tool calls
+      payload.venice_parameters = { include_venice_system_prompt: false };
+    }
     const tools = mapToolsToOpenAI(request.tools);
     if (tools) {
       payload.tools = tools;

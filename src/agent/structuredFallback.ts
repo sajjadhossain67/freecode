@@ -140,12 +140,12 @@ export function parseTextOnlyEditProposal(responseText: string): ParsedTextPropo
   }
 
   const obj = inner as Record<string, unknown>;
-  if (obj.action !== 'propose_edit' && obj.action !== 'create_file') {
+  if (obj.action !== 'propose_edit' && obj.action !== 'apply_edit' && obj.action !== 'create_file') {
     return {
       found: true,
       valid: false,
-      error: `Unsupported or unknown proposal action "${String(obj.action)}". Only "propose_edit" and "create_file" are permitted in text-only proposal mode.`,
-      correctionPrompt: `Action "${String(obj.action)}" is not permitted. Only "propose_edit" or "create_file" is allowed. No files were modified or commands run.`,
+      error: `Unsupported or unknown proposal action "${String(obj.action)}". Only "propose_edit", "apply_edit", and "create_file" are permitted in text-only proposal mode.`,
+      correctionPrompt: `Action "${String(obj.action)}" is not permitted. Only "propose_edit", "apply_edit", or "create_file" is allowed. No files were modified or commands run.`,
     };
   }
 
@@ -224,7 +224,7 @@ export function parseTextOnlyEditProposal(responseText: string): ParsedTextPropo
     valid: true,
     toolCall: {
       id: `text_prop_${crypto.randomBytes(4).toString('hex')}`,
-      name: 'propose_edit',
+      name: obj.action === 'apply_edit' ? 'apply_edit' : 'propose_edit',
       arguments: args,
       rawArguments: JSON.stringify(args),
     },
@@ -381,10 +381,16 @@ export function parseInlineXmlToolCalls(responseText: string): {
     });
   };
 
+  // Strip <think>...</think> chain-of-thought reasoning emitted by abliterated reasoning models
+  // (e.g. Qwen3-abliterated, DeepSeek-R1-abliterated) so reasoning text never triggers spurious tool calls.
+  const withoutThinking = responseText.replace(/<think>[\s\S]*?<\/think>/gi, '');
+
   // 1. Explicit <tool_call>...</tool_call> or <function_call>...</function_call> blocks
-  const xmlRegex = /<(?:tool_call|function_call)>\s*([\s\S]*?)\s*<\/(?:tool_call|function_call)>/gi;
-  for (const m of responseText.matchAll(xmlRegex)) {
+  // Also tolerates an unclosed trailing <tool_call>{...} when local GGUF models hit EOS right after `}`
+  const xmlRegex = /<(?:tool_call|function_call)>\s*([\s\S]*?)(?:\s*<\/(?:tool_call|function_call)>|$)/gi;
+  for (const m of withoutThinking.matchAll(xmlRegex)) {
     const inner = m[1].trim();
+    if (!inner) continue;
     const objs = extractBalancedJsonObjects(inner);
     if (objs.length > 0) {
       for (const o of objs) tryAcceptObject(o, true);
@@ -396,7 +402,7 @@ export function parseInlineXmlToolCalls(responseText: string): {
   // 2. Fallback: ```json / ```tool_call fenced blocks containing known Free Code tool call JSON objects
   if (calls.length === 0 && errors.length === 0) {
     const jsonFenceRegex = /```(?:json|tool_call)?\s*\r?\n([\s\S]*?)```/gi;
-    for (const m of responseText.matchAll(jsonFenceRegex)) {
+    for (const m of withoutThinking.matchAll(jsonFenceRegex)) {
       const fenceHeader = m[0].slice(0, m[0].indexOf('\n')).trim().toLowerCase();
       // Never parse non-JSON code fences like ```bash, ```sh, ```ts, ```js, ```py
       if (fenceHeader !== '```' && fenceHeader !== '```json' && fenceHeader !== '```tool_call') {
@@ -414,8 +420,8 @@ export function parseInlineXmlToolCalls(responseText: string): {
   // (e.g. ```bash, ```ts, ```py) can never be extracted as tool calls.
   const hasArgKey = (s: string) =>
     s.includes('"arguments"') || s.includes('"parameters"') || s.includes('"args"');
-  if (calls.length === 0 && errors.length === 0 && responseText.includes('"name"') && hasArgKey(responseText)) {
-    const unfencedText = responseText.replace(/```[\s\S]*?```/g, '');
+  if (calls.length === 0 && errors.length === 0 && withoutThinking.includes('"name"') && hasArgKey(withoutThinking)) {
+    const unfencedText = withoutThinking.replace(/```[\s\S]*?```/g, '');
     if (unfencedText.includes('"name"') && hasArgKey(unfencedText)) {
       const objs = extractBalancedJsonObjects(unfencedText);
       for (const o of objs) {

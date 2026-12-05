@@ -66,7 +66,7 @@ Free Code runs in the VS Code **extension host** and resolves endpoint URLs from
    ```
 2. Open this repository folder in VS Code.
 3. Press **F5** (or run **Run Free Code Extension (Extension Development Host)** from the Run and Debug view).
-4. In the Extension Development Host window, open the **Free Code** (Deep Dive) icon in the Activity Bar (or run `Free Code: Open Sidebar` from the Command Palette) to launch the first-run setup flow.
+4. In the Extension Development Host window, open the **Free Code** (Winged-F) icon in the Activity Bar (or run `Free Code: Open Sidebar` from the Command Palette) to launch the first-run setup flow.
 
 ## Manual VSIX Installation
 

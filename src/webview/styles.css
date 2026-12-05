@@ -118,9 +118,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   width: 20px;
   height: 20px;
   border-radius: 4px;
-  background: #071326;
+  background: #0b1120;
   border: 1px solid rgba(56, 189, 248, 0.32);
-  color: #38bdf8;
+  color: #f8fafc;
   display: inline-flex;
   align-items: center;
   justify-content: center;

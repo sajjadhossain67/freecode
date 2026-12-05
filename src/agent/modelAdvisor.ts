@@ -62,14 +62,15 @@ export function estimateModelTier(modelId: string, nativeTools = true): ModelCap
     return nativeTools ? 4 : 3;
   }
 
-  // Explicit parameter-size extraction (e.g. :3b, -7b, 14b, 32b, 70b, 480b)
+  // Explicit parameter-size extraction (e.g. :3b, -7b, 14b, 24b, 32b, 70b, 480b)
+  // Do NOT artificially downgrade capable 24B+ uncensored models just because an endpoint uses text-tool mode.
   const sizeMatch = id.match(/(?:^|[:/_\-\s])(\d+(?:\.\d+)?)b(?=$|[:/_\-\s])/);
   if (sizeMatch) {
     const billions = Number(sizeMatch[1]);
     if (billions <= 4.5) return 1;
-    if (billions <= 16) return nativeTools ? 2 : 1;
-    if (billions <= 90) return nativeTools ? 3 : 2;
-    return nativeTools ? 4 : 3;
+    if (billions <= 16) return 2;
+    if (billions <= 90) return 3;
+    return 4;
   }
 
   // Strong hosted coding models without explicit param count
@@ -105,8 +106,7 @@ export function evaluateModelRecommendation(input: ModelAdvisorInput): ModelReco
   const hadStruggle =
     Boolean(struggles.repeatedCallStopped) ||
     Boolean(struggles.contextOverflow) ||
-    (struggles.failedEditCount ?? 0) >= 2 ||
-    (Boolean(struggles.nativeToolsUnsupported) && input.mode === 'agent');
+    (struggles.failedEditCount ?? 0) >= 2;
 
   let requiredTier: ModelCapabilityTier = 1;
   const reasons: string[] = [];
@@ -136,10 +136,6 @@ export function evaluateModelRecommendation(input: ModelAdvisorInput): ModelReco
   if ((struggles.failedEditCount ?? 0) >= 2) {
     requiredTier = Math.max(requiredTier, Math.min(4, activeTier + 1) as ModelCapabilityTier) as ModelCapabilityTier;
     reasons.push(`${struggles.failedEditCount} edit attempts failed to match target code`);
-  }
-  if (struggles.nativeToolsUnsupported && input.mode === 'agent') {
-    requiredTier = Math.max(requiredTier, 3) as ModelCapabilityTier;
-    reasons.push('this endpoint does not support native tool calling');
   }
 
   if (activeTier >= requiredTier && !hadStruggle) {
@@ -192,13 +188,13 @@ export function evaluateModelRecommendation(input: ModelAdvisorInput): ModelReco
   const externalSuggestions =
     requiredTier >= 3
       ? [
-          'OpenRouter: qwen/qwen3-coder or anthropic/claude-sonnet-4',
-          'Direct API: claude-sonnet-4-20250514, gpt-4.1, or deepseek-chat',
-          'Local (16GB+ RAM): qwen2.5-coder:14b or qwen3:14b',
+          'Uncensored API: Venice qwen3-coder-480b-a35b-instruct-turbo or OpenRouter dolphin-mistral-24b-venice-edition',
+          'OpenRouter / API: qwen/qwen3-coder, claude-sonnet-4-20250514, gpt-4.1, or deepseek-chat',
+          'Local (16GB+ RAM): huihui_ai/qwen2.5-coder-abliterate:14b or qwen2.5-coder:14b',
         ]
       : [
-          'Local (Ollama): qwen2.5-coder:7b or qwen3:8b',
-          'OpenRouter / API: qwen/qwen3-coder, deepseek-chat, or claude-sonnet-4',
+          'Local Uncensored (Ollama): huihui_ai/qwen2.5-coder-abliterate:7b or qwen3:8b',
+          'OpenRouter / Venice / API: qwen/qwen3-coder, dolphin-mistral-24b-venice-edition, or deepseek-chat',
         ];
 
   const reasonList = reasons.length > 0 ? reasons.join(', ') : 'this coding task';

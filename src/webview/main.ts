@@ -149,7 +149,7 @@ function renderColoredDiff(diffText: string): string {
  * Safe minimal Markdown renderer (HTML-escaped first, supports fenced code blocks with Copy button,
  * inline code, bold, lists, headings).
  */
-const DEEP_DIVE_ICON_SVG = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.8c2.2-1.8 4.4-1.8 6.6 0s4.4 1.8 6.6 0c1.9-1.5 3.9-1.6 5.8-.4" stroke="#38bdf8"/><path d="M7 10.5 12 19.5 17 10.5" stroke="#22d3ee"/><path d="M4.5 12.2a8.2 8.2 0 0 0 15 0" stroke="#38bdf8" stroke-width="1.35" opacity="0.65"/></svg>`;
+const FREE_CODE_LOGO_SVG = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 20.5V8.2c0-2.4 1.8-4.2 4.4-4.2H21c-2.8 3-6.2 4.6-10.5 4.8H6.5" stroke="#f8fafc"/><path d="M6.5 13.2h11.5c-2.2 2.2-5 3.3-8.5 3.3H6.5" stroke="#38bdf8"/></svg>`;
 
 function renderMarkdown(md: string): string {
   if (!md) return '';
@@ -419,7 +419,7 @@ function renderSetupOrProfiles(isSetup: boolean): string {
     <div class="zc-header">
       <div class="zc-header-inner">
         <div class="zc-row-between zc-nowrap">
-          <span class="zc-brand"><span class="zc-logo">${DEEP_DIVE_ICON_SVG}</span><span class="zc-title">${
+          <span class="zc-brand"><span class="zc-logo">${FREE_CODE_LOGO_SVG}</span><span class="zc-title">${
             isSetup ? 'Free Code — Provider Setup' : 'Free Code — Provider Profiles'
           }</span></span>
           ${!isSetup ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-back-chat">← Chat</button>` : ''}
@@ -999,7 +999,7 @@ function renderChatView(): string {
       <div class="zc-header-inner">
         <div class="zc-row-between zc-nowrap">
           <div class="zc-brand">
-            <span class="zc-logo">${DEEP_DIVE_ICON_SVG}</span>
+            <span class="zc-logo">${FREE_CODE_LOGO_SVG}</span>
             <span class="zc-title">Free Code</span>
             ${repoCountBadge}
           </div>
