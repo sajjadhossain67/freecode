@@ -11,10 +11,10 @@ export interface MementoLike {
   update(key: string, value: unknown): PromiseLike<void>;
 }
 
-const PROFILES_KEY = 'zCode.profiles.v1';
-const ACTIVE_PROFILE_KEY = 'zCode.activeProfileId.v1';
-const SETUP_COMPLETED_KEY = 'zCode.setupCompleted.v1';
-const CONVERSATIONS_KEY = 'zCode.conversations.v1';
+const PROFILES_KEY = 'freeCode.profiles.v1';
+const ACTIVE_PROFILE_KEY = 'freeCode.activeProfileId.v1';
+const SETUP_COMPLETED_KEY = 'freeCode.setupCompleted.v1';
+const CONVERSATIONS_KEY = 'freeCode.conversations.v1';
 
 /**
  * Strips any accidental sensitive headers from a profile before persisting to non-secret storage.

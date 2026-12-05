@@ -38,12 +38,12 @@ function spawnAsync(cmd: string, args: string[], shell = false): Promise<number>
 
 async function main(): Promise<void> {
   const repoRoot = path.resolve(__dirname, '../../../');
-  const vsixPath = path.join(repoRoot, 'z-code-0.1.0.vsix');
+  const vsixPath = path.join(repoRoot, 'free-code-0.1.0.vsix');
   if (!fs.existsSync(vsixPath)) {
     throw new Error(`VSIX not found at ${vsixPath}. Run "npm run package" first.`);
   }
 
-  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-vsix-clean-'));
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-vsix-clean-'));
   const userDataDir = path.join(tmpBase, 'user-data');
   const extensionsDir = path.join(tmpBase, 'extensions');
   const workspaceDir = path.join(tmpBase, 'Clean Workspace');
@@ -63,10 +63,10 @@ async function main(): Promise<void> {
     const installCode = await new Promise<number>((resolve, reject) => {
       const env: NodeJS.ProcessEnv = {
         ...process.env,
-        ZCODE_CLI: codeCli,
-        ZCODE_UD: userDataDir,
-        ZCODE_ED: extensionsDir,
-        ZCODE_VSIX: vsixPath,
+        FREECODE_CLI: codeCli,
+        FREECODE_UD: userDataDir,
+        FREECODE_ED: extensionsDir,
+        FREECODE_VSIX: vsixPath,
       };
       delete env.ELECTRON_RUN_AS_NODE;
       const child =
@@ -77,7 +77,7 @@ async function main(): Promise<void> {
                 '-NoProfile',
                 '-NonInteractive',
                 '-Command',
-                '& $env:ZCODE_CLI "--user-data-dir=$env:ZCODE_UD" "--extensions-dir=$env:ZCODE_ED" --install-extension $env:ZCODE_VSIX',
+                '& $env:FREECODE_CLI "--user-data-dir=$env:FREECODE_UD" "--extensions-dir=$env:FREECODE_ED" --install-extension $env:FREECODE_VSIX',
               ],
               { stdio: 'inherit', shell: false, env }
             )
@@ -94,7 +94,7 @@ async function main(): Promise<void> {
     }
 
     // Verify no node_modules exists inside installed extension directory
-    const installedDirs = fs.readdirSync(extensionsDir).filter((d) => d.startsWith('z-code.z-code'));
+    const installedDirs = fs.readdirSync(extensionsDir).filter((d) => d.startsWith('free-code.free-code'));
     if (installedDirs.length === 0) {
       throw new Error(`Installed extension folder not found in ${extensionsDir}`);
     }
@@ -106,12 +106,12 @@ async function main(): Promise<void> {
 
     // 2. Launch clean VS Code Extension Host loading the installed VSIX from extensionsDir
     // VS Code requires --extensionDevelopmentPath to execute --extensionTestsPath; use a minimal empty harness
-    // so z-code.z-code is loaded exclusively from the installed VSIX in extensionsDir (zero dev dependencies).
+    // so free-code.free-code is loaded exclusively from the installed VSIX in extensionsDir (zero dev dependencies).
     const dummyHarnessDir = path.join(tmpBase, 'vsix-test-harness');
     fs.mkdirSync(dummyHarnessDir, { recursive: true });
     fs.writeFileSync(
       path.join(dummyHarnessDir, 'package.json'),
-      JSON.stringify({ name: 'zcode-vsix-harness', version: '0.0.1', publisher: 'test', engines: { vscode: '^1.85.0' } }),
+      JSON.stringify({ name: 'freecode-vsix-harness', version: '0.0.1', publisher: 'test', engines: { vscode: '^1.85.0' } }),
       'utf8'
     );
 

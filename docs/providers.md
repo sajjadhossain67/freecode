@@ -1,6 +1,6 @@
-# Z Code Provider Setup Examples
+# Free Code Provider Setup Examples
 
-Z Code stores non-secret profile metadata in VS Code extension storage and stores API keys and sensitive custom header values exclusively in **VS Code SecretStorage**.
+Free Code stores non-secret profile metadata in VS Code extension storage and stores API keys and sensitive custom header values exclusively in **VS Code SecretStorage**.
 
 ## 1. Ollama (Local, Default Port or Custom Port)
 
@@ -17,7 +17,7 @@ Z Code stores non-secret profile metadata in VS Code extension storage and store
 - **Location:** Local model
 - **Preset:** `Local OpenAI-Compatible (LM Studio / llama.cpp / vLLM)`
 - **Protocol:** `openai-compatible`
-- **Base URL:** `http://127.0.0.1:1234/v1` (Z Code normalizes the path so `/v1/v1/chat/completions` cannot happen)
+- **Base URL:** `http://127.0.0.1:1234/v1` (Free Code normalizes the path so `/v1/v1/chat/completions` cannot happen)
 - **API Key:** *(optional)*
 - **Model ID:** Click **Discover Models** or enter the loaded model identifier manually.
 - **Local-Only Mode:** Works with `Local-Only: ON`.
@@ -28,11 +28,11 @@ Start `llama-server`:
 ```powershell
 llama-server -m .\model.gguf --host 127.0.0.1 --port 8080 --jinja
 ```
-Configure in Z Code:
+Configure in Free Code:
 - **Protocol:** `openai-compatible`
 - **Base URL:** `http://127.0.0.1:8080/v1`
 - **Model ID:** Any string accepted by your server (e.g., `local-gguf`).
-- If the model does not reliably emit native tool calls, uncheck **Supports native tool calling** in the profile's **Capabilities** section to use the strict `zcode-proposal` workflow.
+- If the model does not reliably emit native tool calls, uncheck **Supports native tool calling** in the profile's **Capabilities** section to use the strict `freecode-proposal` workflow.
 
 ## 4. vLLM (Local or LAN)
 
@@ -69,12 +69,12 @@ Configure in Z Code:
 
 ## 8. Text-Only Local Model Proposal Schema
 
-When **Supports native tool calling** is unchecked on a profile, Z Code instructs the model to emit edits using this strict fenced JSON schema:
+When **Supports native tool calling** is unchecked on a profile, Free Code instructs the model to emit edits using this strict fenced JSON schema:
 
 ````markdown
-```zcode-proposal
+```freecode-proposal
 {
-  "zcode_proposal": {
+  "freecode_proposal": {
     "action": "propose_edit",
     "path": "src/example.ts",
     "search": "const oldVal = 1;",
@@ -85,4 +85,4 @@ When **Supports native tool calling** is unchecked on a profile, Z Code instruct
 ```
 ````
 
-Z Code validates the JSON, path scope, and required fields before showing a diff preview. Invalid JSON, unsupported actions, traversal paths, or ordinary code fences never perform writes or execute commands.
+Free Code validates the JSON, path scope, and required fields before showing a diff preview. Invalid JSON, unsupported actions, traversal paths, or ordinary code fences never perform writes or execute commands.

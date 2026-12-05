@@ -29,7 +29,7 @@ const AGENT_PERMS = {
 };
 
 test('Uncensored model with unsupported native tools automatically falls back to structured edit proposal without client token cap', async () => {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-uncensored-'));
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-uncensored-'));
   fs.writeFileSync(path.join(repoDir, 'index.ts'), 'export const mode = "old";\n', 'utf8');
 
   let requestNum = 0;
@@ -73,9 +73,9 @@ test('Uncensored model with unsupported native tools automatically falls back to
         res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
         const reply = [
           'Proposing edit via structured schema:',
-          '```zcode-proposal',
+          '```freecode-proposal',
           JSON.stringify({
-            zcode_proposal: {
+            freecode_proposal: {
               action: 'propose_edit',
               path: 'index.ts',
               search: 'export const mode = "old";',
@@ -156,7 +156,7 @@ test('Uncensored model with unsupported native tools automatically falls back to
 });
 
 test('BFS list_files and workspace architecture summary surface top-level project layout before deep leaf folders', async () => {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-arch-'));
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-arch-'));
   try {
     // Create a noisy folder sorted alphabetically FIRST with 150 files
     const noisyDir = path.join(repoDir, 'aaa_assets');
@@ -193,7 +193,7 @@ test('BFS list_files and workspace architecture summary surface top-level projec
 });
 
 test('Code editing supports atomic multi-hunk edits, trailing-whitespace tolerance, line-range edits, and CRLF preservation', async () => {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-edit-'));
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-edit-'));
   const filePath = path.join(repoDir, 'module.ts');
   fs.writeFileSync(
     filePath,
@@ -288,7 +288,7 @@ test('OpenRouter HTTP 404 "No endpoints found that support tool use" classifies 
 
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const port = (server.address() as { port: number }).port;
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-or-fallback-'));
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-or-fallback-'));
 
   try {
     const host = new NodeWorkspaceHost([{ name: 'repo', fsPath: repoDir }]);
@@ -359,7 +359,7 @@ test('parseInlineXmlToolCalls handles fenced/bare JSON tool calls while strictly
 });
 
 test('OllamaAdapter clears assistant content when tool_calls present, includes tool_name, and recovers from search mismatch via inline numbered contents', async () => {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-qwen-ablit-'));
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-qwen-ablit-'));
   fs.mkdirSync(path.join(repoDir, 'frontend'), { recursive: true });
   fs.writeFileSync(path.join(repoDir, 'README.md'), '# Kraken\n', 'utf8');
 
@@ -457,7 +457,7 @@ test('OllamaAdapter clears assistant content when tool_calls present, includes t
 });
 
 test('Text-only OpenRouter model reads files across multiple turns without sending native tool_calls or role:tool', async () => {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-textonly-read-'));
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-textonly-read-'));
   fs.mkdirSync(path.join(repoDir, 'kraken pay Frontend'), { recursive: true });
   fs.writeFileSync(path.join(repoDir, 'kraken pay Frontend', 'README.md'), '# Kraken Pay Frontend\nNext.js app\n', 'utf8');
 
@@ -535,7 +535,7 @@ test('Text-only OpenRouter model reads files across multiple turns without sendi
     assert.equal(outcome.status, 'completed');
     assert.equal(reqNum, 3, 'Expected 404 fallback -> read_file call -> final answer');
     const sysMsg = String(capturedBodies[1].messages[0].content ?? '');
-    assert.ok(!sysMsg.includes('```zcode-proposal'), 'Ask mode text-only prompt must not advertise edit proposals');
+    assert.ok(!sysMsg.includes('```freecode-proposal'), 'Ask mode text-only prompt must not advertise edit proposals');
     const finalReply = outcome.newMessages.filter((m) => m.role === 'assistant').pop()?.content ?? '';
     assert.ok(finalReply.includes('Next.js app'), `Expected model to read file contents, got: ${finalReply}`);
   } finally {
@@ -545,7 +545,7 @@ test('Text-only OpenRouter model reads files across multiple turns without sendi
 });
 
 test('read_file handles smart path lookup, directory listing, clean line-boundary pagination, and >5 MB chunked reads', async () => {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-bigfile-'));
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-bigfile-'));
   fs.mkdirSync(path.join(repoDir, 'kraken pay Frontend'), { recursive: true });
   fs.mkdirSync(path.join(repoDir, 'kraken pay backend'), { recursive: true });
   fs.writeFileSync(path.join(repoDir, 'kraken pay Frontend', 'README.md'), '# Frontend\nLine 2\n', 'utf8');
@@ -626,7 +626,7 @@ test('read_file handles smart path lookup, directory listing, clean line-boundar
 });
 
 test('AgentOrchestrator automatically compacts oversized tool output and recovers from provider context_overflow', async () => {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-overflow-'));
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-overflow-'));
   const bigText = 'Line content '.repeat(3000) + '\n';
   fs.writeFileSync(path.join(repoDir, 'big.txt'), bigText, 'utf8');
 

@@ -117,19 +117,17 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 
 .zc-logo {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 6px;
-  background: linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%);
-  color: #ffffff;
+  background: linear-gradient(145deg, #071326 0%, #0d274d 100%);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #22d3ee;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-weight: 800;
-  font-size: 11.5px;
-  letter-spacing: -0.02em;
   flex-shrink: 0;
-  box-shadow: 0 2px 6px rgba(14, 165, 233, 0.35);
+  box-shadow: 0 2px 8px rgba(14, 165, 233, 0.3);
 }
 
 .zc-title {
@@ -681,8 +679,14 @@ button.zc-pill:hover {
 }
 
 .zc-avatar-asst {
-  background: linear-gradient(135deg, #0ea5e9, #2563eb);
-  color: #ffffff;
+  background: linear-gradient(145deg, #071326 0%, #0d274d 100%);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #22d3ee;
+}
+
+.zc-avatar-asst svg {
+  width: 12px;
+  height: 12px;
 }
 
 .zc-avatar-tool {

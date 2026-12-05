@@ -4,7 +4,7 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 
-interface ZCodeApi {
+interface FreeCodeApi {
   sidebar: {
     dispatcher: {
       execute: (call: unknown, settings: unknown, budgets: unknown) => Promise<{ ok: boolean; content: string; metadata?: Record<string, unknown> }>;
@@ -26,36 +26,36 @@ interface ZCodeApi {
 }
 
 export async function run(): Promise<void> {
-  const ext = vscode.extensions.getExtension<ZCodeApi>('z-code.z-code');
-  assert.ok(ext, 'Z Code extension must be discoverable in Extension Host');
+  const ext = vscode.extensions.getExtension<FreeCodeApi>('free-code.free-code');
+  assert.ok(ext, 'Free Code extension must be discoverable in Extension Host');
   const api = await ext.activate();
-  assert.ok(api, 'Z Code extension activate() must return API');
+  assert.ok(api, 'Free Code extension activate() must return API');
 
-  // 1. Verify all zCode.* commands are registered
+  // 1. Verify all freeCode.* commands are registered
   const allCommands = await vscode.commands.getCommands(true);
   const expectedCommands = [
-    'zCode.open',
-    'zCode.newChat',
-    'zCode.configureProvider',
-    'zCode.testConnection',
-    'zCode.explainSelection',
-    'zCode.editSelection',
-    'zCode.reviewDiff',
-    'zCode.undoLastEdit',
-    'zCode.toggleLocalOnly',
+    'freeCode.open',
+    'freeCode.newChat',
+    'freeCode.configureProvider',
+    'freeCode.testConnection',
+    'freeCode.explainSelection',
+    'freeCode.editSelection',
+    'freeCode.reviewDiff',
+    'freeCode.undoLastEdit',
+    'freeCode.toggleLocalOnly',
   ];
   for (const cmd of expectedCommands) {
     assert.ok(allCommands.includes(cmd), `Expected command ${cmd} to be registered`);
   }
 
-  // 2. Open sidebar via zCode.open command
-  await vscode.commands.executeCommand('zCode.open');
+  // 2. Open sidebar via freeCode.open command
+  await vscode.commands.executeCommand('freeCode.open');
 
   // 3. Toggle local-only mode on via command
-  const localOnlyState = await vscode.commands.executeCommand<boolean>('zCode.toggleLocalOnly', true);
-  assert.equal(localOnlyState, true, 'zCode.toggleLocalOnly(true) should enable local-only mode');
+  const localOnlyState = await vscode.commands.executeCommand<boolean>('freeCode.toggleLocalOnly', true);
+  assert.equal(localOnlyState, true, 'freeCode.toggleLocalOnly(true) should enable local-only mode');
 
-  // 4. Spin up mock local Ollama server and test connection via zCode.testConnection
+  // 4. Spin up mock local Ollama server and test connection via freeCode.testConnection
   const server = http.createServer((req, res) => {
     if (req.url === '/api/tags') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -98,9 +98,9 @@ export async function run(): Promise<void> {
     assert.ok(!JSON.stringify(api.store.listProfiles()).includes('sk-int-secret-never-leak-999'));
 
     const connRes = await vscode.commands.executeCommand<{ ok: boolean; host: string; modelId: string; protocol: string }>(
-      'zCode.testConnection'
+      'freeCode.testConnection'
     );
-    assert.ok(connRes && connRes.ok, 'zCode.testConnection should succeed against local mock Ollama');
+    assert.ok(connRes && connRes.ok, 'freeCode.testConnection should succeed against local mock Ollama');
     assert.equal(connRes.host, `127.0.0.1:${port}`);
     assert.equal(connRes.modelId, 'local-int-model:latest');
     assert.equal(connRes.protocol, 'ollama');
@@ -163,7 +163,7 @@ export async function run(): Promise<void> {
     assert.ok(cmdRes.content.includes('INTEGRATION_TEST_OK'));
 
     // Test VS Code diagnostics integration
-    const diagCol = vscode.languages.createDiagnosticCollection('zcode-int-test');
+    const diagCol = vscode.languages.createDiagnosticCollection('freecode-int-test');
     const calcUri = vscode.Uri.file(path.join(wsRoot, 'calc.js'));
     diagCol.set(calcUri, [
       new vscode.Diagnostic(new vscode.Range(0, 0, 0, 5), 'Synthetic test warning', vscode.DiagnosticSeverity.Warning),
@@ -180,11 +180,11 @@ export async function run(): Promise<void> {
       diagCol.dispose();
     }
 
-    // Undo last edit via zCode.undoLastEdit command
-    await vscode.commands.executeCommand('zCode.undoLastEdit');
+    // Undo last edit via freeCode.undoLastEdit command
+    await vscode.commands.executeCommand('freeCode.undoLastEdit');
     assert.ok(
       fs.readFileSync(path.join(wsRoot, 'calc.js'), 'utf8').includes('return a + b;'),
-      'zCode.undoLastEdit must restore original content'
+      'freeCode.undoLastEdit must restore original content'
     );
   } finally {
     server.close();

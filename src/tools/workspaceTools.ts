@@ -216,7 +216,7 @@ export function getToolDefinitions(mode: AgentMode, workspaceTrusted: boolean): 
     },
     {
       name: 'inspect_git_changes',
-      description: 'Inspect git status and diff, distinguishing pre-existing user changes from Z Code edits.',
+      description: 'Inspect git status and diff, distinguishing pre-existing user changes from Free Code edits.',
       parameters: {
         type: 'object',
         properties: {
@@ -1369,9 +1369,9 @@ export class ToolDispatcher {
             const touchedByAgent = agentEditedRel.has(file);
             const tag =
               touchedByAgent && wasPreExisting
-                ? '[pre-existing + z-code]'
+                ? '[pre-existing + free-code]'
                 : touchedByAgent
-                ? '[z-code]'
+                ? '[free-code]'
                 : '[pre-existing user change]';
             return `${line}  ${tag}`;
           });
@@ -1992,7 +1992,7 @@ export class ToolDispatcher {
     const shellSpec = resolveDefaultShell(shell);
 
     const localOnlyNetworkNote = settings.localOnly
-      ? 'Local-Only mode restricts Z Code’s own model requests, NOT network calls made by terminal commands you approve.'
+      ? 'Local-Only mode restricts Free Code’s own model requests, NOT network calls made by terminal commands you approve.'
       : 'Approved terminal commands run directly on your machine and may access the filesystem or network.';
 
     const approval = await this.requestApproval(requiresApproval, callbacks, {

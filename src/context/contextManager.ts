@@ -34,7 +34,7 @@ export interface CompactedHistoryResult {
 
 /**
  * Prepares conversation history against the configured profile context budget.
- * Z Code imposes no hard global token limit; compaction only engages when a profile has
+ * Free Code imposes no hard global token limit; compaction only engages when a profile has
  * a configured contextWindowTokens and the conversation exceeds ~80% of that window.
  * Preserves:
  * - current user request

@@ -5,12 +5,12 @@ import { EditProposal } from '../types';
 import { WorkspaceRoot } from '../security/pathGuard';
 import { DiagnosticItem, OpenDocumentInfo, WorkspaceHost } from '../tools/workspaceTools';
 
-export const ZCODE_DIFF_SCHEME = 'zcode-diff';
+export const FREECODE_DIFF_SCHEME = 'freecode-diff';
 
 /**
  * Virtual document provider backing native VS Code side-by-side diff previews.
  */
-export class ZCodeDiffContentProvider implements vscode.TextDocumentContentProvider {
+export class FreeCodeDiffContentProvider implements vscode.TextDocumentContentProvider {
   private readonly contents = new Map<string, string>();
   private readonly emitter = new vscode.EventEmitter<vscode.Uri>();
   public readonly onDidChange = this.emitter.event;
@@ -47,7 +47,7 @@ function mapSeverity(sev: vscode.DiagnosticSeverity): DiagnosticItem['severity']
  * diagnostics, Workspace Trust, and native vscode.diff previews.
  */
 export class VSCodeWorkspaceHost implements WorkspaceHost {
-  constructor(private readonly diffProvider: ZCodeDiffContentProvider) {}
+  constructor(private readonly diffProvider: FreeCodeDiffContentProvider) {}
 
   public getWorkspaceRoots(): WorkspaceRoot[] {
     const folders = vscode.workspace.workspaceFolders ?? [];
@@ -153,10 +153,10 @@ export class VSCodeWorkspaceHost implements WorkspaceHost {
   public async showDiffPreview(proposal: EditProposal): Promise<void> {
     const baseName = path.basename(proposal.relativePath);
     const originalUri = vscode.Uri.parse(
-      `${ZCODE_DIFF_SCHEME}:/original/${proposal.id}/${encodeURIComponent(baseName)}`
+      `${FREECODE_DIFF_SCHEME}:/original/${proposal.id}/${encodeURIComponent(baseName)}`
     );
     const proposedUri = vscode.Uri.parse(
-      `${ZCODE_DIFF_SCHEME}:/proposed/${proposal.id}/${encodeURIComponent(baseName)}`
+      `${FREECODE_DIFF_SCHEME}:/proposed/${proposal.id}/${encodeURIComponent(baseName)}`
     );
     this.diffProvider.setContent(originalUri, proposal.originalContent);
     this.diffProvider.setContent(proposedUri, proposal.proposedContent);
@@ -166,7 +166,7 @@ export class VSCodeWorkspaceHost implements WorkspaceHost {
       'vscode.diff',
       originalUri,
       proposedUri,
-      `Z Code Proposal: ${repoLabel}${proposal.relativePath} (${proposal.id})`,
+      `Free Code Proposal: ${repoLabel}${proposal.relativePath} (${proposal.id})`,
       { preview: true }
     );
   }

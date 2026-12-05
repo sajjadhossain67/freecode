@@ -39,10 +39,10 @@ Rules:
 
   return `${baseReadDoc}
 
-After reading the target file, propose or apply edits using either \`<tool_call>\` (with \`apply_edit\` / \`propose_edit\` / \`create_file\`) OR a \`zcode-proposal\` JSON block:
-\`\`\`zcode-proposal
+After reading the target file, propose or apply edits using either \`<tool_call>\` (with \`apply_edit\` / \`propose_edit\` / \`create_file\`) OR a \`freecode-proposal\` JSON block:
+\`\`\`freecode-proposal
 {
-  "zcode_proposal": {
+  "freecode_proposal": {
     "action": "propose_edit",
     "path": "relative/path/to/file.ts",
     "search": "exact existing text to replace",
@@ -71,19 +71,19 @@ export interface ParsedTextProposalResult {
 }
 
 /**
- * Extracts and strictly validates a `zcode-proposal` JSON block from a text-only model response.
+ * Extracts and strictly validates a `freecode-proposal` JSON block from a text-only model response.
  * Malformed JSON, unknown actions, invalid paths, or missing arguments NEVER trigger a write;
  * instead they return a clear recoverable error and correction prompt.
  */
 export function parseTextOnlyEditProposal(responseText: string): ParsedTextProposalResult {
-  const blockRegex = /```zcode-proposal\s*([\s\S]*?)```/gi;
+  const blockRegex = /```(?:freecode|zcode)-proposal\s*([\s\S]*?)```/gi;
   const matches = Array.from(responseText.matchAll(blockRegex));
 
-  // Also check if model output raw JSON containing "zcode_proposal" without fence
+  // Also check if model output raw JSON containing "freecode_proposal" (or legacy key) without fence
   let rawJson: string | undefined;
   if (matches.length > 0) {
     rawJson = matches[0][1].trim();
-  } else if (responseText.includes('"zcode_proposal"')) {
+  } else if (responseText.includes('"freecode_proposal"') || responseText.includes('"zcode_proposal"')) {
     const start = responseText.indexOf('{');
     const end = responseText.lastIndexOf('}');
     if (start !== -1 && end > start) {
@@ -92,9 +92,9 @@ export function parseTextOnlyEditProposal(responseText: string): ParsedTextPropo
       return {
         found: true,
         valid: false,
-        error: 'Malformed zcode_proposal JSON block: missing closing brace.',
+        error: 'Malformed freecode_proposal JSON block: missing closing brace.',
         correctionPrompt:
-          'Your edit proposal was malformed JSON. No files were modified. Please re-emit a valid ```zcode-proposal JSON block with action="propose_edit", path, and search/replace (or newContent).',
+          'Your edit proposal was malformed JSON. No files were modified. Please re-emit a valid ```freecode-proposal JSON block with action="propose_edit", path, and search/replace (or newContent).',
       };
     }
   } else {
@@ -110,27 +110,32 @@ export function parseTextOnlyEditProposal(responseText: string): ParsedTextPropo
       found: true,
       valid: false,
       error: `Invalid JSON in edit proposal: ${detail}`,
-      correctionPrompt: `Your edit proposal could not be parsed as JSON (${detail}). No files were modified. Return valid JSON inside a \`\`\`zcode-proposal fence.`,
+      correctionPrompt: `Your edit proposal could not be parsed as JSON (${detail}). No files were modified. Return valid JSON inside a \`\`\`freecode-proposal fence.`,
     };
   }
 
-  if (!parsed || typeof parsed !== 'object' || !('zcode_proposal' in parsed)) {
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    (!('freecode_proposal' in parsed) && !('zcode_proposal' in parsed))
+  ) {
     return {
       found: true,
       valid: false,
-      error: 'Edit proposal JSON must have a top-level "zcode_proposal" object.',
+      error: 'Edit proposal JSON must have a top-level "freecode_proposal" object.',
       correctionPrompt:
-        'Your edit proposal is missing the top-level "zcode_proposal" key. No files were modified. Please fix the JSON structure.',
+        'Your edit proposal is missing the top-level "freecode_proposal" key. No files were modified. Please fix the JSON structure.',
     };
   }
 
-  const inner = (parsed as { zcode_proposal: unknown }).zcode_proposal;
+  const parsedRecord = parsed as Record<string, unknown>;
+  const inner = parsedRecord.freecode_proposal ?? parsedRecord.zcode_proposal;
   if (!inner || typeof inner !== 'object' || Array.isArray(inner)) {
     return {
       found: true,
       valid: false,
-      error: '"zcode_proposal" must be a JSON object.',
-      correctionPrompt: '"zcode_proposal" must be a JSON object. No files were modified.',
+      error: '"freecode_proposal" must be a JSON object.',
+      correctionPrompt: '"freecode_proposal" must be a JSON object. No files were modified.',
     };
   }
 
@@ -288,7 +293,7 @@ function extractBalancedJsonObjects(text: string): string[] {
 
 /**
  * Extracts explicit `<tool_call>{"name": "...", "arguments": {...}}</tool_call>` XML blocks
- * OR ` ```json ` fenced tool-call JSON objects whose `"name"` matches a known Z Code tool
+ * OR ` ```json ` fenced tool-call JSON objects whose `"name"` matches a known Free Code tool
  * (emitted by local GGUF / abliterated models like Qwen2.5-Coder when Ollama does not
  * parse them into structured `message.tool_calls`).
  * Strictly requires valid JSON with a known tool `name` and object `arguments`;
@@ -337,7 +342,7 @@ export function parseInlineXmlToolCalls(responseText: string): {
       }
       return;
     }
-    // For fenced JSON (non-XML), ONLY accept exact known Z Code tool names with explicit arguments object
+    // For fenced JSON (non-XML), ONLY accept exact known Free Code tool names with explicit arguments object
     if (!strictXml && (!KNOWN_TOOL_NAMES.has(name) || rawArgs === undefined)) {
       return;
     }
@@ -387,7 +392,7 @@ export function parseInlineXmlToolCalls(responseText: string): {
     }
   }
 
-  // 2. Fallback: ```json / ```tool_call fenced blocks containing known Z Code tool call JSON objects
+  // 2. Fallback: ```json / ```tool_call fenced blocks containing known Free Code tool call JSON objects
   if (calls.length === 0 && errors.length === 0) {
     const jsonFenceRegex = /```(?:json|tool_call)?\s*\r?\n([\s\S]*?)```/gi;
     for (const m of responseText.matchAll(jsonFenceRegex)) {
@@ -404,7 +409,7 @@ export function parseInlineXmlToolCalls(responseText: string): {
   }
 
   // 3. Fallback: bare top-level JSON tool call objects (outside any code fence, no XML tags)
-  // matching exact known Z Code tool names. Strip all fenced blocks first so non-JSON fences
+  // matching exact known Free Code tool names. Strip all fenced blocks first so non-JSON fences
   // (e.g. ```bash, ```ts, ```py) can never be extracted as tool calls.
   const hasArgKey = (s: string) =>
     s.includes('"arguments"') || s.includes('"parameters"') || s.includes('"args"');

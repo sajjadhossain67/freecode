@@ -28,7 +28,7 @@ function git(cwd: string, args: string[]): string {
 }
 
 test('Scenario 10: Dirty Git workspace retains unrelated user changes after agent edit and scoped undo, and detects post-edit undo conflicts', async () => {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-git-dirty-'));
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-git-dirty-'));
   try {
     git(repoDir, ['init']);
     git(repoDir, ['config', 'user.email', 'dev@example.com']);
@@ -39,7 +39,7 @@ test('Scenario 10: Dirty Git workspace retains unrelated user changes after agen
     git(repoDir, ['add', '.']);
     git(repoDir, ['commit', '-m', 'initial']);
 
-    // User makes an unrelated dirty edit before Z Code starts
+    // User makes an unrelated dirty edit before Free Code starts
     fs.writeFileSync(path.join(repoDir, 'user_work.txt'), 'USER UNCOMMITTED WORK — DO NOT LOSE\n', 'utf8');
 
     const host = new NodeWorkspaceHost([{ name: 'repo', fsPath: repoDir }]);
@@ -71,7 +71,7 @@ test('Scenario 10: Dirty Git workspace retains unrelated user changes after agen
       DEFAULT_BUDGETS
     );
     assert.ok(gitAfter.content.includes('user_work.txt  [pre-existing user change]'));
-    assert.ok(gitAfter.content.includes('agent_target.txt  [z-code]'));
+    assert.ok(gitAfter.content.includes('agent_target.txt  [free-code]'));
 
     // Scoped undo reverts ONLY agent_target.txt while preserving user_work.txt!
     const undoRes = await dispatcher.undoLastEdit();
@@ -106,7 +106,7 @@ test('Scenario 10: Dirty Git workspace retains unrelated user changes after agen
 });
 
 test('Scenario 11: Windows path with spaces, CRLF, non-ASCII filename, and symlink escape prevention', async () => {
-  const baseTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode space test '));
+  const baseTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode space test '));
   const workspaceDir = path.join(baseTemp, 'My Project With Spaces');
   const outsideDir = path.join(baseTemp, 'Outside Secret Dir');
   fs.mkdirSync(workspaceDir, { recursive: true });
@@ -204,8 +204,8 @@ test('Scenario 11: Windows path with spaces, CRLF, non-ASCII filename, and symli
 });
 
 test('Multi-root workspace resolution and open unsaved document reading', async () => {
-  const rootA = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-rootA-'));
-  const rootB = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-rootB-'));
+  const rootA = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-rootA-'));
+  const rootB = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-rootB-'));
   fs.writeFileSync(path.join(rootA, 'fileA.txt'), 'disk content A', 'utf8');
   fs.writeFileSync(path.join(rootB, 'fileB.txt'), 'disk content B', 'utf8');
 

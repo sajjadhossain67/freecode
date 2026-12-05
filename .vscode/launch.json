@@ -2,7 +2,7 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Run Z Code Extension (Extension Development Host)",
+      "name": "Run Free Code Extension (Extension Development Host)",
       "type": "extensionHost",
       "request": "launch",
       "args": [

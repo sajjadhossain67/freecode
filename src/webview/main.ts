@@ -119,10 +119,12 @@ function renderColoredDiff(diffText: string): string {
  * Safe minimal Markdown renderer (HTML-escaped first, supports fenced code blocks with Copy button,
  * inline code, bold, lists, headings).
  */
+const DEEP_DIVE_ICON_SVG = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.8c2.2-1.8 4.4-1.8 6.6 0s4.4 1.8 6.6 0c1.9-1.5 3.9-1.6 5.8-.4" stroke="#38bdf8"/><path d="M7 10.5 12 19.5 17 10.5" stroke="#22d3ee"/><path d="M4.5 12.2a8.2 8.2 0 0 0 15 0" stroke="#38bdf8" stroke-width="1.35" opacity="0.65"/></svg>`;
+
 function renderMarkdown(md: string): string {
   if (!md) return '';
   const codeBlocks: string[] = [];
-  const placeholder = (idx: number) => `@@ZCODE_BLOCK_${idx}@@`;
+  const placeholder = (idx: number) => `@@FREECODE_BLOCK_${idx}@@`;
 
   const withPlaceholders = md.replace(/```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g, (_m, lang, code) => {
     const idx = codeBlocks.length;
@@ -148,7 +150,7 @@ function renderMarkdown(md: string): string {
 
   for (const line of lines) {
     const trimmed = line.trim();
-    if (/^@@ZCODE_BLOCK_\d+@@$/.test(trimmed)) {
+    if (/^@@FREECODE_BLOCK_\d+@@$/.test(trimmed)) {
       if (inList) {
         htmlParts.push('</ul>');
         inList = false;
@@ -387,8 +389,8 @@ function renderSetupOrProfiles(isSetup: boolean): string {
     <div class="zc-header">
       <div class="zc-header-inner">
         <div class="zc-row-between zc-nowrap">
-          <span class="zc-brand"><span class="zc-logo">Z</span><span class="zc-title">${
-            isSetup ? 'Z Code — Provider Setup' : 'Z Code — Provider Profiles'
+          <span class="zc-brand"><span class="zc-logo">${DEEP_DIVE_ICON_SVG}</span><span class="zc-title">${
+            isSetup ? 'Free Code — Provider Setup' : 'Free Code — Provider Profiles'
           }</span></span>
           ${!isSetup ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-back-chat">← Chat</button>` : ''}
         </div>
@@ -600,14 +602,14 @@ function renderDrawer(): string {
 }
 
 function renderChatView(): string {
-  if (!state) return '<div class="zc-empty">Loading Z Code…</div>';
+  if (!state) return '<div class="zc-empty">Loading Free Code…</div>';
   const activeProfile = state.profiles.find((p) => p.id === state?.activeProfileId);
   const conv = state.conversation;
 
   const banners: string[] = [];
   if (!state.workspaceTrusted) {
     banners.push(
-      `<div class="zc-banner zc-banner-warn" role="alert">Workspace is untrusted: Z Code is restricted to read-only tools. File edits and terminal commands are disabled.</div>`
+      `<div class="zc-banner zc-banner-warn" role="alert">Workspace is untrusted: Free Code is restricted to read-only tools. File edits and terminal commands are disabled.</div>`
     );
   }
   if (state.providerSwitchNotice) {
@@ -713,9 +715,9 @@ function renderChatView(): string {
     conv.messages.length === 0
       ? `<div class="zc-welcome">
           <div class="zc-welcome-head">
-            <span class="zc-logo">Z</span>
+            <span class="zc-logo">${DEEP_DIVE_ICON_SVG}</span>
             <div>
-              <div class="zc-welcome-title">Z Code Ready</div>
+              <div class="zc-welcome-title">Free Code Ready</div>
               <div class="zc-help">
                 ${
                   activeProfile
@@ -756,13 +758,13 @@ function renderChatView(): string {
               m.role === 'user'
                 ? '<span class="zc-avatar zc-avatar-user">U</span>'
                 : m.role === 'assistant'
-                ? '<span class="zc-avatar zc-avatar-asst">Z</span>'
+                ? `<span class="zc-avatar zc-avatar-asst">${DEEP_DIVE_ICON_SVG}</span>`
                 : '<span class="zc-avatar zc-avatar-tool">⚙</span>';
             const roleLabel =
               m.role === 'user'
                 ? 'You'
                 : m.role === 'assistant'
-                ? `Z Code${m.providerMeta ? ` · ${m.providerMeta.modelId} @ ${m.providerMeta.host}` : ''}`
+                ? `Free Code${m.providerMeta ? ` · ${m.providerMeta.modelId} @ ${m.providerMeta.host}` : ''}`
                 : `Tool: ${m.toolName ?? 'result'}`;
             const usageBadge = m.usage
               ? `<span class="zc-pill">${m.usage.totalTokens ?? '?'} tok (${
@@ -828,7 +830,7 @@ function renderChatView(): string {
       ? streamingIds
           .map(
             (id) => `<article class="zc-msg zc-msg-assistant" aria-live="polite">
-              <div class="zc-msg-header"><span style="display:inline-flex;align-items:center"><span class="zc-avatar zc-avatar-asst">Z</span>Z Code (streaming…)</span></div>
+              <div class="zc-msg-header"><span style="display:inline-flex;align-items:center"><span class="zc-avatar zc-avatar-asst">${DEEP_DIVE_ICON_SVG}</span>Free Code (streaming…)</span></div>
               <div class="zc-msg-body" id="zc-stream-body-${escapeHtml(id)}">${renderMarkdown(streamingTextById[id])}</div>
             </article>`
           )
@@ -892,8 +894,8 @@ function renderChatView(): string {
       <div class="zc-header-inner">
         <div class="zc-row-between zc-nowrap">
           <div class="zc-brand">
-            <span class="zc-logo">Z</span>
-            <span class="zc-title">Z Code</span>
+            <span class="zc-logo">${DEEP_DIVE_ICON_SVG}</span>
+            <span class="zc-title">Free Code</span>
             ${repoCountBadge}
           </div>
           <div class="zc-row zc-nowrap" style="gap:3px">
@@ -955,7 +957,7 @@ function renderChatView(): string {
           </div>
           ${
             state.undoCount > 0
-              ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-undo-btn" title="Undo last Z Code edit">Undo (${state.undoCount})</button>`
+              ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-undo-btn" title="Undo last Free Code edit">Undo (${state.undoCount})</button>`
               : ''
           }
         </div>
@@ -1443,7 +1445,7 @@ function bindEvents(): void {
       if (!msg) return;
       post({
         type: 'openTextInEditor',
-        title: msg.role === 'tool' ? `Tool: ${msg.toolName ?? 'output'}` : `Z Code ${msg.role} message`,
+        title: msg.role === 'tool' ? `Tool: ${msg.toolName ?? 'output'}` : `Free Code ${msg.role} message`,
         content: msg.content,
         language: msg.role === 'tool' ? 'plaintext' : 'markdown',
       });

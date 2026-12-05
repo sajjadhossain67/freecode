@@ -36,8 +36,8 @@ interface PendingApprovalResolver {
   resolve: (decision: { approved: boolean; reason?: string }) => void;
 }
 
-export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
-  public static readonly viewType = 'zCode.sidebarView';
+export class FreeCodeSidebarProvider implements vscode.WebviewViewProvider {
+  public static readonly viewType = 'freeCode.sidebarView';
 
   private view?: vscode.WebviewView;
   private activeConversation?: Conversation;
@@ -94,7 +94,7 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   public async reveal(): Promise<void> {
-    await vscode.commands.executeCommand('zCode.sidebarView.focus');
+    await vscode.commands.executeCommand('freeCode.sidebarView.focus');
   }
 
   public async openConfigureProvider(): Promise<void> {
@@ -105,7 +105,7 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
 
   public async startNewChat(): Promise<void> {
     const profile = this.store.getActiveProfile();
-    const cfg = vscode.workspace.getConfiguration('zCode');
+    const cfg = vscode.workspace.getConfiguration('freeCode');
     const defaultMode = (cfg.get<AgentMode>('defaultMode') ?? 'ask') as AgentMode;
     this.activeConversation = await this.store.createConversation({
       workspaceKey: this.getWorkspaceKey(),
@@ -167,13 +167,13 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
   public async reviewPendingDiff(): Promise<void> {
     const pending = this.dispatcher.getPendingProposals();
     if (pending.length === 0) {
-      vscode.window.showInformationMessage('Z Code: No pending edit proposals to review.');
+      vscode.window.showInformationMessage('Free Code: No pending edit proposals to review.');
       return;
     }
     const proposal = pending[pending.length - 1];
     await this.host.showDiffPreview(proposal);
     const choice = await vscode.window.showInformationMessage(
-      `Z Code proposal for ${proposal.relativePath}: ${proposal.summary}`,
+      `Free Code proposal for ${proposal.relativePath}: ${proposal.summary}`,
       'Accept Edit',
       'Reject Edit'
     );
@@ -188,10 +188,10 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
     const outcome = await this.dispatcher.undoLastEdit();
     if (outcome.ok) {
       this.lastNotice = { level: 'info', text: outcome.message };
-      vscode.window.showInformationMessage(`Z Code: ${outcome.message}`);
+      vscode.window.showInformationMessage(`Free Code: ${outcome.message}`);
     } else if (outcome.conflict && outcome.entry && outcome.currentContent !== undefined && outcome.restoreContent !== undefined) {
       this.lastNotice = { level: 'warning', text: outcome.message };
-      // Show conflict diff so user can inspect their newer edits vs Z Code's restore point
+      // Show conflict diff so user can inspect their newer edits vs Free Code's restore point
       await this.host.showDiffPreview({
         id: `conflict_${Date.now()}`,
         rootName: '',
@@ -206,23 +206,23 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
         status: 'conflict',
         createdAt: Date.now(),
       });
-      vscode.window.showWarningMessage(`Z Code: ${outcome.message}`);
+      vscode.window.showWarningMessage(`Free Code: ${outcome.message}`);
     } else {
       this.lastNotice = { level: 'warning', text: outcome.message };
-      vscode.window.showWarningMessage(`Z Code: ${outcome.message}`);
+      vscode.window.showWarningMessage(`Free Code: ${outcome.message}`);
     }
     await this.pushState();
   }
 
   public async toggleLocalOnly(explicitValue?: boolean): Promise<boolean> {
-    const cfg = vscode.workspace.getConfiguration('zCode');
+    const cfg = vscode.workspace.getConfiguration('freeCode');
     const current = Boolean(cfg.get<boolean>('localOnly', false));
     const next = explicitValue !== undefined ? explicitValue : !current;
     await cfg.update('localOnly', next, vscode.ConfigurationTarget.Global);
     this.lastNotice = {
       level: 'info',
       text: next
-        ? 'Local-Only mode enabled. Z Code will only connect to loopback endpoints.'
+        ? 'Local-Only mode enabled. Free Code will only connect to loopback endpoints.'
         : 'Local-Only mode disabled. Remote endpoints are permitted according to profile settings.',
     };
     await this.pushState();
@@ -230,7 +230,7 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   public getTransportPolicy(): TransportPolicy {
-    const cfg = vscode.workspace.getConfiguration('zCode');
+    const cfg = vscode.workspace.getConfiguration('freeCode');
     return {
       localOnly: Boolean(cfg.get<boolean>('localOnly', false)),
       allowLanServers: Boolean(cfg.get<boolean>('allowLanServers', false)),
@@ -238,7 +238,7 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   public getBudgets(): AgentBudgets {
-    const cfg = vscode.workspace.getConfiguration('zCode');
+    const cfg = vscode.workspace.getConfiguration('freeCode');
     return {
       maxSteps: Number(cfg.get<number>('maxAgentSteps', 50)),
       maxDurationMs: Number(cfg.get<number>('maxAgentDurationMs', 0)),
@@ -248,7 +248,7 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   public getPermissionSettings(mode: AgentMode): PermissionSettings {
-    const cfg = vscode.workspace.getConfiguration('zCode');
+    const cfg = vscode.workspace.getConfiguration('freeCode');
     return {
       mode,
       workspaceTrusted: this.host.isWorkspaceTrusted(),
@@ -271,7 +271,7 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
       this.activeConversation = existing[0];
       return this.activeConversation;
     }
-    const cfg = vscode.workspace.getConfiguration('zCode');
+    const cfg = vscode.workspace.getConfiguration('freeCode');
     const defaultMode = (cfg.get<AgentMode>('defaultMode') ?? 'ask') as AgentMode;
     this.activeConversation = await this.store.createConversation({
       workspaceKey: this.getWorkspaceKey(),
@@ -1006,7 +1006,7 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
       const isPrd = kind === 'prd';
       const uris = await vscode.window.showOpenDialog({
         canSelectMany: !isPrd,
-        openLabel: isPrd ? 'Attach PRD / Spec to Z Code' : 'Attach File(s) to Z Code Context',
+        openLabel: isPrd ? 'Attach PRD / Spec to Free Code' : 'Attach File(s) to Free Code Context',
         defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
         ...(isPrd
           ? {
@@ -1053,7 +1053,7 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
         if (isPrd) {
           this.lastNotice = {
             level: 'info',
-            text: `Attached PRD/Spec (${path.basename(uris[0].fsPath)}). Z Code will cross-reference it across all open repositories.`,
+            text: `Attached PRD/Spec (${path.basename(uris[0].fsPath)}). Free Code will cross-reference it across all open repositories.`,
           };
         }
       }
@@ -1108,10 +1108,10 @@ export class ZCodeSidebarProvider implements vscode.WebviewViewProvider {
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}'; img-src ${webview.cspSource} data:; font-src ${webview.cspSource};" />
   <link href="${styleUri}" rel="stylesheet" />
-  <title>Z Code</title>
+  <title>Free Code</title>
 </head>
 <body>
-  <div id="app" role="application" aria-label="Z Code Coding Agent"></div>
+  <div id="app" role="application" aria-label="Free Code Coding Agent"></div>
   <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;

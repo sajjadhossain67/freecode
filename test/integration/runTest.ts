@@ -40,8 +40,8 @@ async function main(): Promise<void> {
   const extensionDevelopmentPath = path.resolve(__dirname, '../../../');
   const extensionTestsPath = path.resolve(__dirname, './suite/index');
 
-  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-vscode-int-'));
-  const workspaceDir = path.join(tmpBase, 'Z Code Fixture Repo');
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-vscode-int-'));
+  const workspaceDir = path.join(tmpBase, 'Free Code Fixture Repo');
   const userDataDir = path.join(tmpBase, 'user-data');
   const extensionsDir = path.join(tmpBase, 'extensions');
 

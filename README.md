@@ -1,14 +1,14 @@
-# Z Code (`z-code`)
+# Free Code (`free-code`)
 
-**Z Code** is a provider-independent coding agent for VS Code with local-first inference, Cline-style BYOK provider profiles, explicit repository context controls, extension-host-enforced tool permissions, and **no artificial Z Code token limits, accounts, subscriptions, relays, or telemetry**.
+**Free Code** is a provider-independent coding agent for VS Code with local-first inference, Cline-style BYOK provider profiles, explicit repository context controls, extension-host-enforced tool permissions, and **no artificial Free Code token limits, accounts, subscriptions, relays, or telemetry**.
 
 ## Design Principles
 
 You control three things independently:
 
 1. **Which model receives your prompts and code** — fully local (Ollama, LM Studio, llama.cpp, vLLM) or bring-your-own-key remote (OpenAI-compatible, Anthropic Messages, Gemini native, or any custom endpoint implementing a supported protocol). Arbitrary, private, fine-tuned, or unfiltered model IDs are accepted manually even when a server exposes no model-list endpoint.
-2. **Which repository context the agent may read** — explicit attachments (files, editor selection, diagnostics, Git diff), bounded read/search tools, and an inspectable Context Inspector showing exact files, ranges, and estimated vs. provider-reported token counts.
-3. **Which actions the agent can take on your machine** — `Ask`, `Plan`, and `Agent` modes enforced in the extension host, Workspace Trust enforcement, explicit approvals for file mutations and shell commands, stale-edit conflict detection, and Z Code-scoped Undo that never clobbers unrelated dirty Git edits.
+2. **Which repository context the agent may read** — explicit attachments (PRD/spec files, code files, editor selection, diagnostics, Git diff), bounded multi-repo read/search tools, and an inspectable Context Inspector showing exact files, ranges, and estimated vs. provider-reported token counts.
+3. **Which actions the agent can take on your machine** — `Ask`, `Plan`, and `Agent` modes enforced in the extension host, Workspace Trust enforcement, explicit approvals for file mutations and shell commands, stale-edit conflict detection, and Free Code-scoped Undo that never clobbers unrelated dirty Git edits.
 
 ## Supported Protocols
 
@@ -23,18 +23,18 @@ See `docs/providers.md` for concrete setup examples and `docs/adding-an-adapter.
 
 ## Enforced Local-Only Mode
 
-Enable **Local-Only** in the Z Code sidebar header, via Command Palette (`Z Code: Toggle Local-Only Mode`), or via `zCode.localOnly`.
+Enable **Local-Only** in the Free Code sidebar header, via Command Palette (`Free Code: Toggle Local-Only Mode`), or via `freeCode.localOnly`.
 
 - Enforced directly in the extension host transport layer (`src/security/transport.ts`) across inference, model discovery, connection tests, and redirects.
 - Allows loopback destinations (`127.0.0.1`, `localhost`, `::1`). Every resolved IP address is checked before connecting, HTTP redirects are intercepted and validated before following, and direct connections bypass system proxy environment variables (`HTTP_PROXY`/`HTTPS_PROXY`) so requests cannot be silently forwarded elsewhere.
-- Cloud fallback is never performed. If your local model server stops, Z Code displays the connection error and preserves your conversation and draft.
-- Private LAN inference servers (RFC1918 / RFC4193) require explicit opt-in (`zCode.allowLanServers` or per-profile `Allow LAN`) and always display their destination host in the sidebar.
+- Cloud fallback is never performed. If your local model server stops, Free Code displays the connection error and preserves your conversation and draft.
+- Private LAN inference servers (RFC1918 / RFC4193) require explicit opt-in (`freeCode.allowLanServers` or per-profile `Allow LAN`) and always display their destination host in the sidebar.
 - All sidebar webview assets are bundled with the extension (strict CSP, zero remote fonts, scripts, analytics, or external embedding services).
-- **Important distinction:** Local-only mode governs Z Code's own network requests. An approved terminal command runs in your shell and can make its own network requests; Z Code displays this reminder whenever command approval is requested.
+- **Important distinction:** Local-only mode governs Free Code's own network requests. An approved terminal command runs in your shell and can make its own network requests; Free Code displays this reminder whenever command approval is requested.
 
 ## Local Windows, WSL, SSH, and Dev Containers
 
-Z Code runs in the VS Code **extension host** and resolves endpoint URLs from whichever extension host executes the request:
+Free Code runs in the VS Code **extension host** and resolves endpoint URLs from whichever extension host executes the request:
 
 - **Local desktop window (Windows / macOS / Linux):** `http://127.0.0.1:11434` connects to the local machine's loopback interface. Paths with spaces, CRLF line endings, non-ASCII filenames, and PowerShell (`powershell.exe` / `pwsh`) are supported natively.
 - **WSL Remote (`Remote - WSL`):** The extension host runs inside the WSL Linux distro. `127.0.0.1` resolves inside WSL (in WSL2 mirrored networking mode this reaches Windows loopback; in NAT mode point to the Windows host IP with explicit LAN permission enabled or run Ollama inside WSL).
@@ -43,10 +43,10 @@ Z Code runs in the VS Code **extension host** and resolves endpoint URLs from wh
 
 ## Modes and Workspace Tools
 
-- **Ask (read-only):** Answer questions using read-only tools (`list_files`, `search_text`, `read_file`, `read_diagnostics`, `inspect_git_changes`, `read_command_result`). Write and command tools are strictly blocked by the extension host.
-- **Plan (read-only + editable plan):** Inspect files and draft an editable implementation plan. Click **Approve Plan & Switch to Agent** when ready.
+- **Ask (read-only):** Answer questions using read-only tools (`read_architecture`, `list_files`, `search_text`, `read_file`, `read_diagnostics`, `inspect_git_changes`, `read_command_result`). Write and command tools are strictly blocked by the extension host.
+- **Plan (read-only + editable plan):** Inspect files across repositories and draft an editable implementation plan. Click **Approve Plan & Switch to Agent** when ready.
 - **Agent:** Inspect files, propose exact diffs (`propose_edit`), apply approved edits via VS Code `WorkspaceEdit` (`apply_edit`), create/rename/delete files with collision and unsaved-buffer checks, run approved shell commands (`run_command`) with bounded output and Stop cancellation, and verify results.
-- **Smaller / Text-Only Models:** Disable `Supports native tool calling` on a profile to use Ask mode plus the strict `zcode-proposal` JSON edit-proposal workflow. Malformed JSON, unknown actions, invalid paths, or ordinary fenced code blocks never execute writes or commands.
+- **Smaller / Text-Only Models:** Disable `Supports native tool calling` (or rely on automatic fallback) to use `<tool_call>` file inspection plus the strict `freecode-proposal` JSON edit-proposal workflow. Malformed JSON, unknown actions, invalid paths, or ordinary fenced code blocks never execute writes or commands.
 
 ## Credentials & Privacy
 
@@ -62,8 +62,8 @@ Z Code runs in the VS Code **extension host** and resolves endpoint URLs from wh
    npm run build
    ```
 2. Open this repository folder in VS Code.
-3. Press **F5** (or run **Run Z Code Extension (Extension Development Host)** from the Run and Debug view).
-4. In the Extension Development Host window, open the **Z Code** icon in the Activity Bar (or run `Z Code: Open Sidebar` from the Command Palette) to launch the first-run setup flow.
+3. Press **F5** (or run **Run Free Code Extension (Extension Development Host)** from the Run and Debug view).
+4. In the Extension Development Host window, open the **Free Code** (Deep Dive) icon in the Activity Bar (or run `Free Code: Open Sidebar` from the Command Palette) to launch the first-run setup flow.
 
 ## Manual VSIX Installation
 
@@ -76,27 +76,27 @@ npm run package
 Install the generated `.vsix` file via the VS Code CLI:
 
 ```powershell
-code --install-extension z-code-0.1.0.vsix
+code --install-extension free-code-0.1.0.vsix
 ```
 
 Or install manually in VS Code:
 
 1. Open the **Extensions** view (`Ctrl+Shift+X`).
 2. Click the **`...`** menu in the top-right corner of the Extensions panel.
-3. Choose **Install from VSIX...** and select `z-code-0.1.0.vsix`.
-4. Reload VS Code if prompted, then click the **Z Code** icon in the Activity Bar.
+3. Choose **Install from VSIX...** and select `free-code-0.1.0.vsix`.
+4. Reload VS Code if prompted, then click the **Free Code** icon in the Activity Bar.
 
-## Commands (`zCode.*`)
+## Commands (`freeCode.*`)
 
-- `zCode.open` — Open Sidebar
-- `zCode.newChat` — New Chat
-- `zCode.configureProvider` — Configure Provider
-- `zCode.testConnection` — Test Provider Connection
-- `zCode.explainSelection` — Explain Selection
-- `zCode.editSelection` — Edit Selection
-- `zCode.reviewDiff` — Review Pending Diff
-- `zCode.undoLastEdit` — Undo Last Agent Edit
-- `zCode.toggleLocalOnly` — Toggle Local-Only Mode
+- `freeCode.open` — Open Sidebar
+- `freeCode.newChat` — New Chat
+- `freeCode.configureProvider` — Configure Provider
+- `freeCode.testConnection` — Test Provider Connection
+- `freeCode.explainSelection` — Explain Selection
+- `freeCode.editSelection` — Edit Selection
+- `freeCode.reviewDiff` — Review Pending Diff
+- `freeCode.undoLastEdit` — Undo Last Agent Edit
+- `freeCode.toggleLocalOnly` — Toggle Local-Only Mode
 
 ## Build & Test Scripts
 
@@ -107,7 +107,7 @@ Or install manually in VS Code:
 | `npm run watch` | Watch mode for development |
 | `npm test` | Run `typecheck`, `build`, and all deterministic unit & mock-provider E2E tests |
 | `npm run test:integration` | Run VS Code Extension Host integration tests via `@vscode/test-electron` |
-| `npm run package` | Build and package standalone `z-code-0.1.0.vsix` without dev dependencies |
+| `npm run package` | Build and package standalone `free-code-0.1.0.vsix` without dev dependencies |
 
 ## Author
 

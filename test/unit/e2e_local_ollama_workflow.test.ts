@@ -9,7 +9,7 @@ import { NodeWorkspaceHost, ToolDispatcher } from '../../src/tools/workspaceTool
 import { AgentOrchestrator } from '../../src/agent/orchestrator';
 import { ProviderProfile } from '../../src/types';
 
-function createTempRepo(prefix = 'zcode-e2e-'): string {
+function createTempRepo(prefix = 'freecode-e2e-'): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   fs.writeFileSync(
     path.join(dir, 'math.js'),

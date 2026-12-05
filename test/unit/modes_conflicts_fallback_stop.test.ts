@@ -19,7 +19,7 @@ const DEFAULT_BUDGETS = {
 };
 
 test('Scenario 4: Ask and Plan modes reject write and command tool calls even when requested directly', async () => {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-modes-'));
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-modes-'));
   fs.writeFileSync(path.join(repoDir, 'app.ts'), 'export const x = 1;\n', 'utf8');
 
   try {
@@ -78,8 +78,8 @@ test('Scenario 4: Ask and Plan modes reject write and command tool calls even wh
   }
 });
 
-test('Scenario 6: File changes after proposal generated -> Z Code detects conflict and preserves newer edit', async () => {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-conflict-'));
+test('Scenario 6: File changes after proposal generated -> Free Code detects conflict and preserves newer edit', async () => {
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-conflict-'));
   const filePath = path.join(repoDir, 'service.ts');
   fs.writeFileSync(filePath, 'export const version = 1;\n', 'utf8');
 
@@ -140,17 +140,17 @@ test('Scenario 6: File changes after proposal generated -> Z Code detects confli
 });
 
 test('Scenario 8: Text-only model returning invalid edit proposal performs no write and returns recoverable error', async () => {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-textonly-'));
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-textonly-'));
   const filePath = path.join(repoDir, 'config.ts');
   fs.writeFileSync(filePath, 'export const debug = false;\n', 'utf8');
 
   const responses = [
-    // 1) Malformed JSON inside zcode-proposal
-    'Here is my fix:\n```zcode-proposal\n{ "zcode_proposal": { "action": "propose_edit", "path": "config.ts" BROKEN\n```',
+    // 1) Malformed JSON inside freecode-proposal
+    'Here is my fix:\n```freecode-proposal\n{ "freecode_proposal": { "action": "propose_edit", "path": "config.ts" BROKEN\n```',
     // 2) Disallowed action (trying to execute a command via text-only proposal)
-    '```zcode-proposal\n{"zcode_proposal": {"action": "run_command", "command": "echo hacked"}}\n```',
+    '```freecode-proposal\n{"freecode_proposal": {"action": "run_command", "command": "echo hacked"}}\n```',
     // 3) Path traversal attempt
-    '```zcode-proposal\n{"zcode_proposal": {"action": "propose_edit", "path": "../../outside.txt", "newContent": "bad"}}\n```',
+    '```freecode-proposal\n{"freecode_proposal": {"action": "propose_edit", "path": "../../outside.txt", "newContent": "bad"}}\n```',
     // 4) Ordinary fenced bash code block (must NEVER be executed as a command)
     'You can run:\n```bash\necho should_not_execute > pwned.txt\n```',
   ];
@@ -227,7 +227,7 @@ test('Scenario 8: Text-only model returning invalid edit proposal performs no wr
 });
 
 test('Scenario 9: Stop during streaming inference AND during running command reports actual outcome', async () => {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-stop-'));
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-stop-'));
 
   // Part A: Stop during slow streaming inference
   const slowServer = http.createServer((_req, res) => {

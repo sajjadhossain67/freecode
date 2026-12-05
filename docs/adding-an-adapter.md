@@ -1,6 +1,6 @@
 # Adding a New Provider Protocol Adapter
 
-Z Code treats a "custom provider" as an endpoint speaking one of the supported protocol families (`ollama`, `openai-compatible`, `anthropic`, `gemini`). To add support for a distinct wire protocol:
+Free Code treats a "custom provider" as an endpoint speaking one of the supported protocol families (`ollama`, `openai-compatible`, `anthropic`, `gemini`). To add support for a distinct wire protocol:
 
 1. **Extend `ProtocolFamily`** in `src/types.ts` with your new protocol identifier (e.g., `'my-protocol'`).
 2. **Implement `ProviderAdapter`** (`src/providers/base.ts`) in a new file such as `src/providers/myProtocol.ts`:

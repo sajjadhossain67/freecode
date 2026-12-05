@@ -85,7 +85,7 @@ test('Scenario 2: Remote OpenAI-compatible BYOK key stays out of settings, logs,
         hasApiKey: false,
         sensitiveHeaderNames: [],
         customHeaders: {
-          'X-Client': 'z-code',
+          'X-Client': 'free-code',
           'X-API-Key': 'secret-header-value-12345', // must be moved to SecretStorage automatically
         },
         capabilities: { nativeTools: true, streaming: true, modelDiscovery: false },
@@ -216,7 +216,7 @@ test('Scenario 3: Local-only mode blocks external requests and external redirect
 });
 
 test('Scenario 7: Fragmented streamed tool arguments execute completed validated call exactly once', async () => {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-frag-'));
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-frag-'));
   fs.writeFileSync(path.join(repoDir, 'hello.txt'), 'line 1\nline 2\n', 'utf8');
   let callTurn = 0;
 
@@ -337,7 +337,7 @@ test('Anthropic native adapter handles streaming events, tool_use blocks, and to
 
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const port = (server.address() as { port: number }).port;
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-anth-'));
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-anth-'));
   fs.writeFileSync(path.join(repoDir, 'a.ts'), 'export const a = 1;\n', 'utf8');
 
   try {

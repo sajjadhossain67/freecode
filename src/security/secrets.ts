@@ -14,11 +14,11 @@ export function isSensitiveHeaderName(name: string): boolean {
 }
 
 export function apiKeySecretKey(profileId: string): string {
-  return `zCode.secret.apiKey.${profileId}`;
+  return `freeCode.secret.apiKey.${profileId}`;
 }
 
 export function headerSecretKey(profileId: string, headerName: string): string {
-  return `zCode.secret.header.${profileId}.${headerName.trim().toLowerCase()}`;
+  return `freeCode.secret.header.${profileId}.${headerName.trim().toLowerCase()}`;
 }
 
 /**

@@ -29,7 +29,7 @@ function git(cwd: string, args: string[]): void {
 }
 
 test('Multi-repo read_architecture, cross-repo search_text, list_files, inspect_git_changes, and cross-repo edits', async () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-multirepo-'));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-multirepo-'));
   const frontendDir = path.join(base, 'frontend');
   const backendDir = path.join(base, 'backend');
   fs.mkdirSync(path.join(frontendDir, 'src'), { recursive: true });
@@ -131,7 +131,7 @@ test('Multi-repo read_architecture, cross-repo search_text, list_files, inspect_
     );
     assert.equal(editBe.ok, true, editBe.content);
 
-    // 5. inspect_git_changes without root reports BOTH repos with [z-code] tags
+    // 5. inspect_git_changes without root reports BOTH repos with [free-code] tags
     const gitRes = await dispatcher.execute(
       { id: 'git1', name: 'inspect_git_changes', arguments: {} },
       AGENT_PERMS,
@@ -140,8 +140,8 @@ test('Multi-repo read_architecture, cross-repo search_text, list_files, inspect_
     assert.equal(gitRes.ok, true, gitRes.content);
     assert.ok(gitRes.content.includes('Git Status (frontend'));
     assert.ok(gitRes.content.includes('Git Status (backend'));
-    assert.ok(gitRes.content.includes('src/checkout.ts  [z-code]'));
-    assert.ok(gitRes.content.includes('app/checkout.py  [z-code]'));
+    assert.ok(gitRes.content.includes('src/checkout.ts  [free-code]'));
+    assert.ok(gitRes.content.includes('app/checkout.py  [free-code]'));
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
@@ -203,7 +203,7 @@ test('PRD attachment injects PRD workflow prompt, extracts Markdown outline, and
 });
 
 test('Single parent folder with nested Git sub-repos, root-prefixed paths, parameter aliases, and inline <tool_call> edits', async () => {
-  const parentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcode-kraken-'));
+  const parentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-kraken-'));
   const feDir = path.join(parentDir, 'frontend');
   const beDir = path.join(parentDir, 'backend');
   fs.mkdirSync(feDir, { recursive: true });
@@ -273,7 +273,7 @@ test('Single parent folder with nested Git sub-repos, root-prefixed paths, param
     assert.equal(gitRes.ok, true, gitRes.content);
     assert.ok(gitRes.content.includes('Git Status (kraken/frontend'));
     assert.ok(gitRes.content.includes('Git Status (kraken/backend'));
-    assert.ok(gitRes.content.includes('README.md  [z-code]'));
+    assert.ok(gitRes.content.includes('README.md  [free-code]'));
   } finally {
     fs.rmSync(parentDir, { recursive: true, force: true });
   }

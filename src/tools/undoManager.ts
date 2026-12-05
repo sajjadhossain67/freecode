@@ -34,7 +34,7 @@ export interface UndoFileIO {
 }
 
 /**
- * Tracks Z Code-scoped file operations so Undo reverts ONLY changes made by Z Code,
+ * Tracks Free Code-scoped file operations so Undo reverts ONLY changes made by Free Code,
  * preserving unrelated user edits in dirty Git workspaces and surfacing conflicts
  * if the user edited the same file afterward.
  */
@@ -65,7 +65,7 @@ export class ScopedUndoManager {
   public async undoById(id: string, io: UndoFileIO): Promise<UndoOutcome> {
     const idx = this.stack.findIndex((e) => e.id === id);
     if (idx === -1) {
-      return { ok: false, message: `No Z Code undo record found for "${id}".` };
+      return { ok: false, message: `No Free Code undo record found for "${id}".` };
     }
     const entry = this.stack[idx];
     const outcome = await this.revertEntry(entry, io);
@@ -78,7 +78,7 @@ export class ScopedUndoManager {
   public async undoLast(io: UndoFileIO): Promise<UndoOutcome> {
     const entry = this.stack[this.stack.length - 1];
     if (!entry) {
-      return { ok: false, message: 'No Z Code edits available to undo.' };
+      return { ok: false, message: 'No Free Code edits available to undo.' };
     }
     const outcome = await this.revertEntry(entry, io);
     if (outcome.ok) {
@@ -108,14 +108,14 @@ export class ScopedUndoManager {
           currentContent: current,
           expectedContent: entry.afterContent,
           restoreContent: entry.beforeContent,
-          message: `Conflict undoing ${entry.relativePath}: the file was modified after Z Code applied its edit. Inspect the diff before reverting so your changes are not lost.`,
+          message: `Conflict undoing ${entry.relativePath}: the file was modified after Free Code applied its edit. Inspect the diff before reverting so your changes are not lost.`,
         };
       }
       await io.writeText(entry.absolutePath, entry.beforeContent ?? '');
       return {
         ok: true,
         entry,
-        message: `Reverted Z Code edit to ${entry.relativePath}.`,
+        message: `Reverted Free Code edit to ${entry.relativePath}.`,
       };
     }
 
@@ -137,14 +137,14 @@ export class ScopedUndoManager {
           entry,
           currentContent: current,
           expectedContent: entry.afterContent,
-          message: `Conflict undoing creation of ${entry.relativePath}: the file was edited after Z Code created it.`,
+          message: `Conflict undoing creation of ${entry.relativePath}: the file was edited after Free Code created it.`,
         };
       }
       await io.deleteFile(entry.absolutePath);
       return {
         ok: true,
         entry,
-        message: `Removed Z Code-created file ${entry.relativePath}.`,
+        message: `Removed Free Code-created file ${entry.relativePath}.`,
       };
     }
 
