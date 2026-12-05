@@ -1,6 +1,9 @@
-# Free Code (`free-code`)
+# Free Code (`SajjadHossain19397.free-code`)
 
 **Free Code** is a provider-independent coding agent for VS Code with local-first inference, Cline-style BYOK provider profiles, explicit repository context controls, extension-host-enforced tool permissions, and **no artificial Free Code token limits, accounts, subscriptions, relays, or telemetry**.
+
+- **Repository:** [github.com/sajjadhossain67/freecode](https://github.com/sajjadhossain67/freecode)
+- **Publisher ID:** `SajjadHossain19397`
 
 ## Design Principles
 

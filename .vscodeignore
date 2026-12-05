@@ -10,4 +10,5 @@ node_modules/**
 .gitignore
 tsconfig*.json
 esbuild.mjs
+package-lock.json
 **/*.map

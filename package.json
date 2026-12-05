@@ -3,21 +3,26 @@
   "displayName": "Free Code",
   "description": "Provider-independent coding agent for VS Code with local-first inference, explicit permissions, and no artificial token limits.",
   "version": "0.1.0",
-  "publisher": "free-code",
+  "publisher": "SajjadHossain19397",
   "author": {
     "name": "Sajjad Hossain",
     "email": "sajjad19397@gmail.com",
     "url": "https://sajjad-hossain.netlify.app"
   },
-  "homepage": "https://github.com/sajjadhossain67/free-code#readme",
+  "homepage": "https://github.com/sajjadhossain67/freecode#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/sajjadhossain67/free-code.git"
+    "url": "https://github.com/sajjadhossain67/freecode.git"
   },
   "bugs": {
-    "url": "https://github.com/sajjadhossain67/free-code/issues"
+    "url": "https://github.com/sajjadhossain67/freecode/issues"
   },
+  "qna": "marketplace",
   "license": "MIT",
+  "galleryBanner": {
+    "color": "#071326",
+    "theme": "dark"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -229,7 +234,8 @@
     "test:integration": "npm run build && npm run compile:tests && node out-test/test/integration/runTest.js",
     "test:vsix": "npm run compile:tests && node out-test/test/integration/verifyVsix.js",
     "test": "npm run typecheck && npm run build && npm run test:unit",
-    "package": "npm run build && npx @vscode/vsce package --no-dependencies --allow-missing-repository -o free-code-0.1.0.vsix"
+    "package": "npm run build && npx @vscode/vsce package --no-dependencies -o free-code-0.1.0.vsix",
+    "publish": "npm run build && npx @vscode/vsce publish --no-dependencies"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

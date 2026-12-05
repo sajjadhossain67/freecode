@@ -94,7 +94,9 @@ async function main(): Promise<void> {
     }
 
     // Verify no node_modules exists inside installed extension directory
-    const installedDirs = fs.readdirSync(extensionsDir).filter((d) => d.startsWith('free-code.free-code'));
+    const installedDirs = fs
+      .readdirSync(extensionsDir)
+      .filter((d) => d.toLowerCase().startsWith('sajjadhossain19397.free-code'));
     if (installedDirs.length === 0) {
       throw new Error(`Installed extension folder not found in ${extensionsDir}`);
     }
@@ -106,7 +108,7 @@ async function main(): Promise<void> {
 
     // 2. Launch clean VS Code Extension Host loading the installed VSIX from extensionsDir
     // VS Code requires --extensionDevelopmentPath to execute --extensionTestsPath; use a minimal empty harness
-    // so free-code.free-code is loaded exclusively from the installed VSIX in extensionsDir (zero dev dependencies).
+    // so SajjadHossain19397.free-code is loaded exclusively from the installed VSIX in extensionsDir (zero dev dependencies).
     const dummyHarnessDir = path.join(tmpBase, 'vsix-test-harness');
     fs.mkdirSync(dummyHarnessDir, { recursive: true });
     fs.writeFileSync(

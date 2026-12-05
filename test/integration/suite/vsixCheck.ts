@@ -2,8 +2,8 @@ import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 
 export async function run(): Promise<void> {
-  const ext = vscode.extensions.getExtension('free-code.free-code');
-  assert.ok(ext, 'Installed VSIX extension free-code.free-code must be present in clean extension host');
+  const ext = vscode.extensions.getExtension('SajjadHossain19397.free-code');
+  assert.ok(ext, 'Installed VSIX extension SajjadHossain19397.free-code must be present in clean extension host');
   assert.ok(
     !ext.extensionPath.toLowerCase().includes('codebase\\z code'),
     `Expected extension to load from clean VSIX extensions-dir, not dev folder: ${ext.extensionPath}`

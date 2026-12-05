@@ -26,7 +26,7 @@ interface FreeCodeApi {
 }
 
 export async function run(): Promise<void> {
-  const ext = vscode.extensions.getExtension<FreeCodeApi>('free-code.free-code');
+  const ext = vscode.extensions.getExtension<FreeCodeApi>('SajjadHossain19397.free-code');
   assert.ok(ext, 'Free Code extension must be discoverable in Extension Host');
   const api = await ext.activate();
   assert.ok(api, 'Free Code extension activate() must return API');
