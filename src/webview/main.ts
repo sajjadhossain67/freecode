@@ -36,9 +36,39 @@ let discoveredModels: ModelInfo[] = [];
 let discoveryError: string | null = null;
 let elapsedTimer: number | null = null;
 let draftSaveTimer: number | null = null;
+let mentionSearchTimer: number | null = null;
 let forceScrollToBottom = true;
 let codeBlockSeq = 0;
 const expandedMessages = new Set<string>();
+let webviewRuntimeError: string | null = null;
+
+type PopupKind = 'none' | 'slash' | 'mention';
+let popupState: {
+  kind: PopupKind;
+  query: string;
+  triggerStart: number;
+  selectedIndex: number;
+  items: Array<{ label: string; value: string; description?: string }>;
+} = {
+  kind: 'none',
+  query: '',
+  triggerStart: -1,
+  selectedIndex: 0,
+  items: [],
+};
+
+const SLASH_COMMANDS: Array<{ label: string; value: string; description: string }> = [
+  { label: '/agent', value: '/agent ', description: 'Switch to Agent mode (edit files & run commands)' },
+  { label: '/plan', value: '/plan ', description: 'Switch to Plan mode (architecture & editable plan)' },
+  { label: '/ask', value: '/ask ', description: 'Switch to Ask mode (read-only Q&A)' },
+  { label: '/fix', value: '/fix', description: 'Attach VS Code errors & fix them in Agent mode' },
+  { label: '/review', value: '/review', description: 'Review uncommitted Git diffs across all repos' },
+  { label: '/diff', value: '/diff', description: 'Inspect Git status & diffs across all repos' },
+  { label: '/compact', value: '/compact', description: 'Summarize earlier turns to free context window' },
+  { label: '/undo', value: '/undo', description: 'Undo last Free Code file edit' },
+  { label: '/clear', value: '/clear', description: 'Start a fresh conversation' },
+  { label: '/model', value: '/model', description: 'Configure provider profiles & models' },
+];
 
 // Setup / profile editor form state
 let formState: {
@@ -399,7 +429,7 @@ function renderSetupOrProfiles(isSetup: boolean): string {
     </div>
 
     <div class="zc-main">
-      <div class="zc-container">
+      <div class="zc-setup-container">
         ${existingProfilesHtml}
 
         <div class="zc-card zc-field-stack">
@@ -602,24 +632,29 @@ function renderDrawer(): string {
 }
 
 function renderChatView(): string {
-  if (!state) return '<div class="zc-empty">Loading Free Code…</div>';
+  if (!state) return '<div class="zc-empty-state"><span class="zc-help">Loading Free Code…</span></div>';
   const activeProfile = state.profiles.find((p) => p.id === state?.activeProfileId);
   const conv = state.conversation;
 
   const banners: string[] = [];
+  if (webviewRuntimeError) {
+    banners.push(
+      `<div class="zc-banner zc-banner-error" role="alert"><div class="zc-row-between"><span>UI Error: ${escapeHtml(
+        webviewRuntimeError
+      )}</span><button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-dismiss-ui-err">Dismiss</button></div></div>`
+    );
+  }
   if (!state.workspaceTrusted) {
     banners.push(
-      `<div class="zc-banner zc-banner-warn" role="alert">Workspace is untrusted: Free Code is restricted to read-only tools. File edits and terminal commands are disabled.</div>`
+      `<div class="zc-banner zc-banner-warn" role="alert">Workspace is untrusted: read-only mode active (file edits and terminal commands disabled).</div>`
     );
   }
   if (state.providerSwitchNotice) {
     const sw = state.providerSwitchNotice;
     banners.push(
-      `<div class="zc-banner zc-banner-warn" role="status"><strong>Destination changed:</strong> Next message will send conversation history to <strong>${escapeHtml(
+      `<div class="zc-banner zc-banner-warn" role="status"><strong>Destination changed:</strong> Next turn routes to <strong>${escapeHtml(
         sw.toHost
-      )}</strong> (${escapeHtml(sw.toProfileName)} · ${escapeHtml(sw.toModelId)}) instead of ${escapeHtml(
-        sw.fromHost
-      )}.</div>`
+      )}</strong> (${escapeHtml(sw.toModelId)}) instead of ${escapeHtml(sw.fromHost)}.</div>`
     );
   }
   if (state.lastNotice) {
@@ -634,115 +669,113 @@ function renderChatView(): string {
 
   const planBannerHtml =
     conv.mode === 'plan' && conv.planText && !conv.planApproved
-      ? `<div class="zc-card zc-banner-info">
+      ? `<div class="zc-edge-block zc-banner-info">
           <div class="zc-row-between" style="margin-bottom:6px">
-            <strong>Editable Implementation Plan</strong>
-            <button type="button" class="zc-btn zc-btn-sm" id="zc-approve-plan">Approve Plan &amp; Switch to Agent</button>
+            <strong>Implementation Plan</strong>
+            <button type="button" class="zc-btn zc-btn-sm" id="zc-approve-plan">Approve &amp; Switch to Agent</button>
           </div>
           <textarea id="zc-plan-editor" class="zc-textarea" rows="5">${escapeHtml(conv.planText)}</textarea>
         </div>`
       : '';
 
   const pendingApprovalHtml = state.pendingApproval
-    ? `<div class="zc-card zc-banner-warn" role="alertdialog" aria-label="Tool approval required">
-        <div><strong>Approval Required: ${escapeHtml(state.pendingApproval.toolName)}</strong></div>
-        <div style="margin:4px 0">${escapeHtml(state.pendingApproval.summary)}</div>
+    ? `<div class="zc-edge-block zc-banner-warn" role="alertdialog" aria-label="Tool approval required">
+        <div class="zc-row-between">
+          <strong>Approval: ${escapeHtml(state.pendingApproval.toolName)}</strong>
+          ${
+            state.pendingApproval.proposalId
+              ? `<button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-open-diff="${escapeHtml(
+                  state.pendingApproval.proposalId
+                )}">Native Diff</button>`
+              : ''
+          }
+        </div>
+        <div style="margin:3px 0">${escapeHtml(state.pendingApproval.summary)}</div>
         ${
           state.pendingApproval.affectedPaths.length
-            ? `<div class="zc-help">Affected paths: ${escapeHtml(state.pendingApproval.affectedPaths.join(', '))}</div>`
+            ? `<div class="zc-row" style="margin-top:3px">${state.pendingApproval.affectedPaths
+                .map(
+                  (fp) =>
+                    `<button type="button" class="zc-link-btn zc-mono" data-open-file="${escapeHtml(fp)}">${escapeHtml(
+                      fp
+                    )}</button>`
+                )
+                .join(' ')}</div>`
             : ''
         }
         ${
           state.pendingApproval.commandDetails
-            ? `<div class="zc-diff">Shell: ${escapeHtml(state.pendingApproval.commandDetails.shell)}\nCWD: ${escapeHtml(
+            ? `<div class="zc-diff zc-diff-plain">Shell: ${escapeHtml(state.pendingApproval.commandDetails.shell)}\nCWD: ${escapeHtml(
                 state.pendingApproval.commandDetails.cwd
-              )}\nCommand: ${escapeHtml(state.pendingApproval.commandDetails.command)}</div>
-              <div class="zc-help" style="margin-top:4px;color:var(--zc-warn)">Note: ${escapeHtml(
+              )}\n$ ${escapeHtml(state.pendingApproval.commandDetails.command)}</div>
+              <div class="zc-help" style="margin-top:4px;color:var(--zc-warn)">${escapeHtml(
                 state.pendingApproval.commandDetails.localOnlyNetworkNote
               )}</div>`
             : ''
         }
-        ${
-          state.pendingApproval.diffText
-            ? renderColoredDiff(state.pendingApproval.diffText)
-            : ''
-        }
+        ${state.pendingApproval.diffText ? renderColoredDiff(state.pendingApproval.diffText) : ''}
         <div class="zc-row" style="margin-top:8px">
-          <button type="button" class="zc-btn" data-approve-tool="${escapeHtml(state.pendingApproval.approvalId)}" data-approved="true">Approve</button>
-          <button type="button" class="zc-btn zc-btn-danger" data-approve-tool="${escapeHtml(state.pendingApproval.approvalId)}" data-approved="false">Reject</button>
-          ${
-            state.pendingApproval.proposalId
-              ? `<button type="button" class="zc-btn zc-btn-sec" data-open-diff="${escapeHtml(
-                  state.pendingApproval.proposalId
-                )}">Open Native Diff</button>`
-              : ''
-          }
+          <button type="button" class="zc-btn zc-btn-sm" data-approve-tool="${escapeHtml(
+            state.pendingApproval.approvalId
+          )}" data-approved="true">Approve</button>
+          <button type="button" class="zc-btn zc-btn-danger zc-btn-sm" data-approve-tool="${escapeHtml(
+            state.pendingApproval.approvalId
+          )}" data-approved="false">Reject</button>
         </div>
       </div>`
     : '';
 
   const pendingProposalsHtml =
     state.pendingProposals.length > 0 && !state.pendingApproval
-      ? state.pendingProposals
+      ? `${
+          state.pendingProposals.length > 1
+            ? `<div class="zc-edge-block zc-row-between">
+                <strong>Pending Edits (${state.pendingProposals.length})</strong>
+                <div class="zc-row">
+                  <button type="button" class="zc-btn zc-btn-sm" id="zc-accept-all">Accept All</button>
+                  <button type="button" class="zc-btn zc-btn-danger zc-btn-sm" id="zc-reject-all">Reject All</button>
+                </div>
+              </div>`
+            : ''
+        }${state.pendingProposals
           .map(
-            (p) => `<div class="zc-card zc-banner-info">
+            (p) => `<div class="zc-edge-block">
               <div class="zc-row-between">
-                <strong>${p.rootName && (state?.workspaceNames.length ?? 0) > 1 ? `<span class="zc-pill zc-pill-repo">${escapeHtml(p.rootName)}</span> ` : ''}${escapeHtml(p.relativePath)}</strong>
-                <span class="zc-pill">${escapeHtml(p.id)}</span>
+                <button type="button" class="zc-link-btn zc-mono" data-open-file="${escapeHtml(
+                  p.rootName && (state?.workspaceNames.length ?? 0) > 1 ? `${p.rootName}:${p.relativePath}` : p.relativePath
+                )}"><strong>${
+                  p.rootName && (state?.workspaceNames.length ?? 0) > 1 ? `[${escapeHtml(p.rootName)}] ` : ''
+                }${escapeHtml(p.relativePath)}</strong></button>
+                <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-open-diff="${escapeHtml(p.id)}">Diff</button>
               </div>
               <div class="zc-help">${escapeHtml(p.summary)}</div>
               ${renderColoredDiff(p.diffText)}
-              <div class="zc-row" style="margin-top:8px">
-                <button type="button" class="zc-btn zc-btn-sm" data-accept-prop="${escapeHtml(p.id)}">Accept Edit</button>
+              <div class="zc-row" style="margin-top:6px">
+                <button type="button" class="zc-btn zc-btn-sm" data-accept-prop="${escapeHtml(p.id)}">Accept</button>
                 <button type="button" class="zc-btn zc-btn-danger zc-btn-sm" data-reject-prop="${escapeHtml(p.id)}">Reject</button>
-                <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-open-diff="${escapeHtml(p.id)}">Open Native Diff</button>
               </div>
             </div>`
           )
-          .join('')
+          .join('')}`
       : '';
-
-  const repoChipsHtml =
-    state.workspaceNames.length > 0
-      ? `<div class="zc-row">
-          ${state.workspaceNames
-            .map((name) => `<span class="zc-pill zc-pill-repo">${escapeHtml(name)}</span>`)
-            .join('')}
-        </div>`
-      : '<div class="zc-help">No workspace folder open. Open one or more folders to enable repository tools.</div>';
 
   const messagesHtml =
     conv.messages.length === 0
-      ? `<div class="zc-welcome">
-          <div class="zc-welcome-head">
-            <span class="zc-logo">${DEEP_DIVE_ICON_SVG}</span>
-            <div>
-              <div class="zc-welcome-title">Free Code Ready</div>
-              <div class="zc-help">
-                ${
-                  activeProfile
-                    ? `${escapeHtml(activeProfile.modelId)} · ${escapeHtml(
-                        state.activeDestinationHost ?? ''
-                      )} (${escapeHtml(activeProfile.protocol)})`
-                    : 'Configure a provider to begin.'
-                }
-              </div>
-            </div>
-          </div>
-          ${repoChipsHtml}
-          <div class="zc-starter-grid">
-            <button type="button" class="zc-starter-btn" data-starter-prompt="Read the architecture across all open repositories and summarize services, key modules, entry points, and cross-repo contracts.">
-              <span class="zc-starter-title">Map Repository Architecture</span>
-              <span class="zc-starter-sub">Inspect stack, modules, and cross-repo structure</span>
-            </button>
-            <button type="button" class="zc-starter-btn" data-starter-attach="prd">
-              <span class="zc-starter-title">Attach PRD / Spec File</span>
-              <span class="zc-starter-sub">Load a PRD and plan or implement changes across repos</span>
-            </button>
-            <button type="button" class="zc-starter-btn" data-starter-prompt="Inspect Git status and diffs across all open repositories and summarize current uncommitted changes.">
-              <span class="zc-starter-title">Review Git Changes</span>
-              <span class="zc-starter-sub">Check branches, status, and diffs per repository</span>
-            </button>
+      ? `<div class="zc-empty-state">
+          <div class="zc-empty-title">${
+            state.workspaceNames.length > 0 ? escapeHtml(state.workspaceNames.join(' · ')) : 'No workspace open'
+          }</div>
+          <div class="zc-help zc-mono">${
+            activeProfile
+              ? `${escapeHtml(activeProfile.modelId)} · ${escapeHtml(state.activeDestinationHost ?? '')}`
+              : 'Configure a provider profile to begin.'
+          }</div>
+          <div class="zc-help">Type <code>@</code> to attach files · <code>/</code> for commands (<code>/fix</code>, <code>/review</code>, <code>/plan</code>, <code>/agent</code>) · <code>Enter</code> to send</div>
+          <div class="zc-empty-actions">
+            <button type="button" class="zc-empty-action" data-starter-prompt="Read the architecture across all open repositories and summarize services, key modules, entry points, and cross-repo contracts.">Map architecture</button>
+            <button type="button" class="zc-empty-action" data-starter-attach="prd">Attach PRD</button>
+            <button type="button" class="zc-empty-action" data-starter-prompt="/review">Review git diff</button>
+            <button type="button" class="zc-empty-action" data-starter-prompt="/fix">Fix diagnostics</button>
           </div>
         </div>`
       : conv.messages
@@ -754,22 +787,18 @@ function renderChatView(): string {
                 : m.role === 'assistant'
                 ? 'zc-msg zc-msg-assistant'
                 : 'zc-msg zc-msg-tool';
-            const avatar =
-              m.role === 'user'
-                ? '<span class="zc-avatar zc-avatar-user">U</span>'
-                : m.role === 'assistant'
-                ? `<span class="zc-avatar zc-avatar-asst">${DEEP_DIVE_ICON_SVG}</span>`
-                : '<span class="zc-avatar zc-avatar-tool">⚙</span>';
             const roleLabel =
               m.role === 'user'
-                ? 'You'
+                ? '<span class="zc-role-tag">You</span>'
                 : m.role === 'assistant'
-                ? `Free Code${m.providerMeta ? ` · ${m.providerMeta.modelId} @ ${m.providerMeta.host}` : ''}`
-                : `Tool: ${m.toolName ?? 'result'}`;
+                ? `<span class="zc-role-tag">${escapeHtml(m.providerMeta?.modelId ?? 'Free Code')}</span>${
+                    m.providerMeta?.host ? ` <span class="zc-mono">@ ${escapeHtml(m.providerMeta.host)}</span>` : ''
+                  }`
+                : `<span class="zc-mono">${escapeHtml(m.toolName ?? 'tool')}</span>`;
             const usageBadge = m.usage
-              ? `<span class="zc-pill">${m.usage.totalTokens ?? '?'} tok (${
-                  m.usage.authoritative ? 'provider' : 'est.'
-                })</span>`
+              ? `<span class="zc-help zc-mono">${m.usage.totalTokens ?? '?'}t${
+                  m.usage.authoritative ? '' : ' est'
+                }</span>`
               : '';
             const lineCount = m.content ? m.content.split(/\r?\n/).length : 0;
             const isLargeMsg = m.role !== 'tool' && (m.content.length > 1800 || lineCount > 26);
@@ -784,8 +813,10 @@ function renderChatView(): string {
                 : `${m.content.length} chars`;
             const body =
               m.role === 'tool'
-                ? `<details><summary style="cursor:pointer">Output (${sizeLabel} · ${lineCount} lines)</summary>
-                    <div class="zc-msg-actions" style="margin-top:6px;border-top:none;padding-top:0">
+                ? `<details><summary style="cursor:pointer" class="zc-mono">${escapeHtml(
+                    m.toolName ?? 'tool'
+                  )} — ${sizeLabel} · ${lineCount} lines</summary>
+                    <div class="zc-msg-actions">
                       <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-open-msg="${escapeHtml(m.id)}">Open in Editor</button>
                       <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-copy-msg="${escapeHtml(m.id)}">Copy</button>
                     </div>
@@ -812,9 +843,12 @@ function renderChatView(): string {
                   m.error.message
                 )}</div>`
               : '';
+            if (m.role === 'tool') {
+              return `<article class="${cls}">${body}</article>`;
+            }
             return `<article class="${cls}">
               <div class="zc-msg-header">
-                <span style="display:inline-flex;align-items:center">${avatar}${escapeHtml(roleLabel)}</span>
+                <span>${roleLabel}</span>
                 <span>${usageBadge}</span>
               </div>
               ${body}
@@ -830,7 +864,9 @@ function renderChatView(): string {
       ? streamingIds
           .map(
             (id) => `<article class="zc-msg zc-msg-assistant" aria-live="polite">
-              <div class="zc-msg-header"><span style="display:inline-flex;align-items:center"><span class="zc-avatar zc-avatar-asst">${DEEP_DIVE_ICON_SVG}</span>Free Code (streaming…)</span></div>
+              <div class="zc-msg-header"><span class="zc-role-tag">${escapeHtml(
+                activeProfile?.modelId ?? 'Free Code'
+              )}</span><span class="zc-help">streaming…</span></div>
               <div class="zc-msg-body" id="zc-stream-body-${escapeHtml(id)}">${renderMarkdown(streamingTextById[id])}</div>
             </article>`
           )
@@ -839,29 +875,66 @@ function renderChatView(): string {
 
   const activitiesHtml =
     conv.activities.length > 0
-      ? `<details ${state.isStreaming ? 'open' : ''}>
-          <summary style="cursor:pointer;font-size:12px;font-weight:600">Tool Activity (${conv.activities.length})</summary>
-          <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px">
+      ? `<details class="zc-activity-strip" ${state.isStreaming ? 'open' : ''}>
+          <summary>Steps (${conv.activities.length})</summary>
+          <div>
             ${conv.activities
               .slice(-15)
-              .map(
-                (a) => {
-                  const dotCls =
-                    a.status === 'completed'
-                      ? 'zc-light-ok'
-                      : a.status === 'running' || a.status === 'pending'
-                      ? 'zc-light-testing'
-                      : 'zc-light-err';
-                  return `<div class="zc-activity">
+              .map((a) => {
+                const dotCls =
+                  a.status === 'completed'
+                    ? 'zc-light-ok'
+                    : a.status === 'running' || a.status === 'pending'
+                    ? 'zc-light-testing'
+                    : 'zc-light-err';
+                const pathLinks = a.affectedPaths.length
+                  ? ` · ${a.affectedPaths
+                      .map(
+                        (fp) =>
+                          `<button type="button" class="zc-link-btn zc-mono" data-open-file="${escapeHtml(fp)}">${escapeHtml(
+                            fp
+                          )}</button>`
+                      )
+                      .join(', ')}`
+                  : '';
+                return `<div class="zc-activity-row">
                   <div class="zc-row-between">
-                    <span class="zc-signal"><span class="zc-light ${dotCls}" aria-hidden="true"></span><strong>${escapeHtml(a.toolName)}</strong></span>
-                    <span class="zc-pill">${escapeHtml(a.approvalState)} · ${escapeHtml(a.status)}</span>
+                    <span class="zc-signal"><span class="zc-light ${dotCls}" aria-hidden="true"></span><span class="zc-mono">${escapeHtml(
+                      a.toolName
+                    )}</span></span>
+                    <span class="zc-help">${escapeHtml(a.status)}</span>
                   </div>
-                  <div style="margin-top:3px">${escapeHtml(a.summary)}</div>
-                  ${a.affectedPaths.length ? `<div class="zc-help">Paths: ${escapeHtml(a.affectedPaths.join(', '))}</div>` : ''}
-                  ${a.outputPreview ? `<pre class="zc-diff zc-diff-plain">${escapeHtml(a.outputPreview)}</pre>` : ''}
+                  <div class="zc-help" style="margin-top:2px">${escapeHtml(a.summary)}${pathLinks}</div>
+                  ${
+                    a.outputPreview
+                      ? `<details style="margin-top:4px"><summary class="zc-help" style="cursor:pointer">Preview</summary><pre class="zc-diff zc-diff-plain">${escapeHtml(
+                          a.outputPreview
+                        )}</pre></details>`
+                      : ''
+                  }
                 </div>`;
-                }
+              })
+              .join('')}
+          </div>
+        </details>`
+      : '';
+
+  const checkpointsHtml =
+    state.checkpoints && state.checkpoints.length > 0
+      ? `<details class="zc-checkpoints">
+          <summary>
+            <span>Changed Files (${state.checkpoints.length})</span>
+            <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-undo-btn" title="Undo last Free Code edit">Undo Last</button>
+          </summary>
+          <div class="zc-checkpoints-list">
+            ${state.checkpoints
+              .map(
+                (cp) => `<div class="zc-checkpoint-row">
+                  <button type="button" class="zc-link-btn zc-mono" data-open-file="${escapeHtml(cp.relativePath)}" title="${escapeHtml(
+                    cp.summary
+                  )}">${escapeHtml(cp.relativePath)}</button>
+                  <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-undo-id="${escapeHtml(cp.id)}">Revert</button>
+                </div>`
               )
               .join('')}
           </div>
@@ -898,11 +971,11 @@ function renderChatView(): string {
             <span class="zc-title">Free Code</span>
             ${repoCountBadge}
           </div>
-          <div class="zc-row zc-nowrap" style="gap:3px">
+          <div class="zc-row zc-nowrap" style="gap:2px">
             <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-toggle-history" title="Conversation history">History</button>
             <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-toggle-context" title="Context inspector">Context</button>
             <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-open-profiles" title="Configure providers">Providers</button>
-            <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-new-chat" title="New conversation">+ New</button>
+            <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-new-chat" title="New conversation">+ New</button>
           </div>
         </div>
 
@@ -921,31 +994,19 @@ function renderChatView(): string {
             activeProfile
               ? `<input id="zc-inline-model" list="zc-active-models" class="zc-input zc-model-input zc-mono" value="${escapeHtml(
                   activeProfile.modelId
-                )}" aria-label="Model ID" title="Pick a discovered model or type any custom/uncensored Model ID and press Enter" />
+                )}" aria-label="Model ID" title="Pick a discovered model or type any Model ID and press Enter" />
                 <datalist id="zc-active-models">
                   ${(state.discoveredModels ?? [])
                     .map((m) => `<option value="${escapeHtml(m.id)}"></option>`)
                     .join('')}
                 </datalist>
-                <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-refresh-models" title="Discover installed/available models from active provider">↻</button>`
+                <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-refresh-models" title="Discover models">↻</button>`
               : ''
           }
         </div>
 
-        <div class="zc-row-between">
-          <span class="zc-pill zc-mono" title="Active destination host">→ ${escapeHtml(
-            state.activeDestinationHost ?? 'none'
-          )}</span>
-          <button type="button" id="zc-local-only-btn" class="zc-pill ${
-            state.localOnly ? 'zc-pill-local' : ''
-          }" aria-pressed="${state.localOnly}" title="Toggle enforced local-only transport mode">
-            <span class="zc-light ${state.localOnly ? 'zc-light-ok' : 'zc-light-off'}" aria-hidden="true"></span>
-            ${state.localOnly ? 'Local-Only' : 'Remote OK'}
-          </button>
-        </div>
-
-        <div class="zc-row-between">
-          <div class="zc-mode-bar" style="flex:1" role="radiogroup" aria-label="Agent Mode">
+        <div class="zc-row-between zc-nowrap">
+          <div class="zc-mode-bar" role="radiogroup" aria-label="Agent Mode">
             ${(['ask', 'plan', 'agent'] as AgentMode[])
               .map(
                 (m) =>
@@ -955,11 +1016,14 @@ function renderChatView(): string {
               )
               .join('')}
           </div>
-          ${
-            state.undoCount > 0
-              ? `<button type="button" class="zc-btn zc-btn-sec zc-btn-sm" id="zc-undo-btn" title="Undo last Free Code edit">Undo (${state.undoCount})</button>`
-              : ''
-          }
+          <button type="button" id="zc-local-only-btn" class="zc-pill ${
+            state.localOnly ? 'zc-pill-local' : ''
+          }" aria-pressed="${state.localOnly}" title="Host: ${escapeHtml(
+            state.activeDestinationHost ?? 'none'
+          )} — click to toggle Local-Only mode">
+            <span class="zc-light ${state.localOnly ? 'zc-light-ok' : 'zc-light-off'}" aria-hidden="true"></span>
+            ${state.localOnly ? 'Local' : escapeHtml(state.activeDestinationHost ?? 'Remote')}
+          </button>
         </div>
       </div>
     </header>
@@ -978,9 +1042,11 @@ function renderChatView(): string {
       </div>
     </main>
 
+    ${checkpointsHtml}
     ${statusBarHtml}
 
     <footer class="zc-composer">
+      <div id="zc-autocomplete" class="zc-popup" style="display:none" role="listbox"></div>
       <div class="zc-composer-inner">
         ${
           conv.attachments.length > 0
@@ -989,7 +1055,7 @@ function renderChatView(): string {
                   .map(
                     (a) => `<span class="zc-chip ${a.kind === 'prd' ? 'zc-chip-prd' : ''}">${escapeHtml(
                       a.label
-                    )} (~${a.estimatedTokens}t) <button type="button" aria-label="Remove ${escapeHtml(
+                    )} <span class="zc-help">~${a.estimatedTokens}t</span> <button type="button" aria-label="Remove ${escapeHtml(
                       a.label
                     )}" data-remove-att="${escapeHtml(a.id)}">×</button></span>`
                   )
@@ -998,24 +1064,24 @@ function renderChatView(): string {
             : ''
         }
         <div class="zc-composer-box">
-          <textarea id="zc-prompt" rows="3" placeholder="${
+          <textarea id="zc-prompt" rows="2" placeholder="${
             conv.mode === 'ask'
-              ? 'Ask about architecture or code (read-only — switch to Agent mode to edit files)…'
+              ? 'Ask about code (@file, /plan, /agent, /review)…'
               : conv.mode === 'plan'
-              ? 'Describe your goal or attach a PRD to draft an implementation plan…'
-              : 'Describe edits, refactors, or commands to run across your workspace (Enter to send)…'
+              ? 'Describe a task or @attach a PRD to plan…'
+              : 'Describe edits or commands (@file, /fix, /review, /compact)…'
           }" ${
             state.isStreaming ? 'disabled' : ''
           }>${escapeHtml(conv.draft ?? '')}</textarea>
           <div class="zc-row-between">
-            <div class="zc-row" style="gap:4px">
-              <button type="button" class="zc-btn zc-btn-sec zc-btn-sm" data-attach="prd" title="Attach PRD or Specification file">+ PRD</button>
+            <div class="zc-row" style="gap:2px">
+              <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="prd" title="Attach PRD or spec">+ PRD</button>
               <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="file" title="Attach file(s)">+ File</button>
               <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="selection" title="Attach editor selection">+ Sel</button>
               <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="diagnostics" title="Attach VS Code diagnostics">+ Diags</button>
-              <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="git-diff" title="Attach Git status & diffs">+ Git</button>
+              <button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" data-attach="git-diff" title="Attach Git diffs">+ Git</button>
             </div>
-            <div class="zc-row" style="gap:5px">
+            <div class="zc-row" style="gap:4px">
               <span id="zc-draft-size" class="zc-help">${
                 (conv.draft ?? '').length > 1000
                   ? `${((conv.draft ?? '').length / 1024).toFixed(1)} KB`
@@ -1023,7 +1089,7 @@ function renderChatView(): string {
               }</span>
               ${
                 !state.isStreaming && conv.messages.some((m) => m.role === 'user')
-                  ? `<button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-regen-btn" title="Regenerate last response">↻</button>`
+                  ? `<button type="button" class="zc-btn zc-btn-ghost zc-btn-sm" id="zc-regen-btn" title="Regenerate">↻</button>`
                   : ''
               }
               <button type="button" class="zc-btn zc-btn-sm" id="zc-send-btn" ${state.isStreaming ? 'disabled' : ''}>Send</button>
@@ -1464,6 +1530,40 @@ function bindEvents(): void {
     };
   });
 
+  document.querySelectorAll<HTMLButtonElement>('[data-open-file]').forEach((btn) => {
+    btn.onclick = () => {
+      if (btn.dataset.openFile) {
+        post({ type: 'openFileInEditor', relativePath: btn.dataset.openFile });
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-undo-id]').forEach((btn) => {
+    btn.onclick = () => {
+      if (btn.dataset.undoId) {
+        post({ type: 'undoEditById', undoId: btn.dataset.undoId });
+      }
+    };
+  });
+
+  const acceptAllBtn = document.getElementById('zc-accept-all');
+  if (acceptAllBtn) {
+    acceptAllBtn.onclick = () => post({ type: 'acceptAllProposals' });
+  }
+
+  const rejectAllBtn = document.getElementById('zc-reject-all');
+  if (rejectAllBtn) {
+    rejectAllBtn.onclick = () => post({ type: 'rejectAllProposals' });
+  }
+
+  const dismissUiErr = document.getElementById('zc-dismiss-ui-err');
+  if (dismissUiErr) {
+    dismissUiErr.onclick = () => {
+      webviewRuntimeError = null;
+      render();
+    };
+  }
+
   const stopBtn = document.getElementById('zc-stop-btn');
   if (stopBtn) {
     stopBtn.onclick = () => post({ type: 'stopGeneration' });
@@ -1476,10 +1576,80 @@ function bindEvents(): void {
 
   const promptEl = document.getElementById('zc-prompt') as HTMLTextAreaElement | null;
   const sendBtn = document.getElementById('zc-send-btn');
+
+  const hidePopup = () => {
+    popupState = { kind: 'none', query: '', triggerStart: -1, selectedIndex: 0, items: [] };
+    const el = document.getElementById('zc-autocomplete');
+    if (el) el.style.display = 'none';
+  };
+
+  const applyPopupSelection = (index: number) => {
+    if (!promptEl || popupState.kind === 'none') return;
+    const item = popupState.items[index];
+    if (!item) return;
+
+    const val = promptEl.value;
+    const caret = promptEl.selectionStart ?? val.length;
+    if (popupState.kind === 'slash') {
+      const next = item.value;
+      promptEl.value = next;
+      hidePopup();
+      if (!next.endsWith(' ')) {
+        // Self-contained slash commands like /fix, /review, /diff, /compact, /undo, /clear, /model run immediately
+        doSend();
+      } else {
+        promptEl.focus();
+        promptEl.setSelectionRange(next.length, next.length);
+      }
+      return;
+    }
+
+    if (popupState.kind === 'mention') {
+      const token = item.value.includes(' ') ? `@"${item.value}" ` : `@${item.value} `;
+      const before = val.slice(0, popupState.triggerStart);
+      const after = val.slice(caret);
+      promptEl.value = before + token + after;
+      const newPos = before.length + token.length;
+      promptEl.focus();
+      promptEl.setSelectionRange(newPos, newPos);
+      post({ type: 'attachFilePath', relativePath: item.value });
+      post({ type: 'saveDraft', text: promptEl.value });
+      hidePopup();
+    }
+  };
+
+  renderAutocompletePopup = () => {
+    const el = document.getElementById('zc-autocomplete');
+    if (!el) return;
+    if (popupState.kind === 'none' || popupState.items.length === 0) {
+      el.style.display = 'none';
+      el.innerHTML = '';
+      return;
+    }
+    el.style.display = 'block';
+    el.innerHTML = popupState.items
+      .map(
+        (it, idx) => `<button type="button" class="zc-popup-item ${
+          idx === popupState.selectedIndex ? 'selected' : ''
+        }" data-popup-idx="${idx}" role="option" aria-selected="${idx === popupState.selectedIndex}">
+          <span class="zc-mono">${escapeHtml(it.label)}</span>
+          ${it.description ? `<span class="zc-popup-sub">${escapeHtml(it.description)}</span>` : ''}
+        </button>`
+      )
+      .join('');
+    el.querySelectorAll<HTMLButtonElement>('[data-popup-idx]').forEach((btn) => {
+      btn.onmousedown = (ev) => {
+        ev.preventDefault();
+        applyPopupSelection(Number(btn.dataset.popupIdx ?? 0));
+      };
+    });
+  };
+
   const doSend = () => {
     if (!promptEl) return;
     const text = promptEl.value.trim();
     if (!text) return;
+    hidePopup();
     if (draftSaveTimer !== null) {
       window.clearTimeout(draftSaveTimer);
       draftSaveTimer = null;
@@ -1500,8 +1670,63 @@ function bindEvents(): void {
         draftSaveTimer = null;
         post({ type: 'saveDraft', text: promptEl.value });
       }, 350);
+
+      // Detect slash command at start or @file mention before caret
+      const caret = promptEl.selectionStart ?? promptEl.value.length;
+      const beforeCaret = promptEl.value.slice(0, caret);
+      if (/^\/[a-z-]*$/i.test(beforeCaret)) {
+        const q = beforeCaret.slice(1).toLowerCase();
+        const matches = SLASH_COMMANDS.filter((c) => c.label.slice(1).startsWith(q));
+        popupState = { kind: 'slash', query: q, triggerStart: 0, selectedIndex: 0, items: matches };
+        renderAutocompletePopup();
+      } else {
+        const mentionMatch = beforeCaret.match(/(^|\s)@([^\s@"]*)$/);
+        if (mentionMatch) {
+          const query = mentionMatch[2];
+          const triggerStart = caret - query.length - 1;
+          popupState = {
+            kind: 'mention',
+            query,
+            triggerStart,
+            selectedIndex: 0,
+            items: popupState.kind === 'mention' ? popupState.items : [],
+          };
+          if (mentionSearchTimer !== null) window.clearTimeout(mentionSearchTimer);
+          mentionSearchTimer = window.setTimeout(() => {
+            mentionSearchTimer = null;
+            post({ type: 'searchFiles', query });
+          }, 90);
+        } else {
+          hidePopup();
+        }
+      }
     };
     promptEl.onkeydown = (e) => {
+      if (popupState.kind !== 'none' && popupState.items.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          popupState.selectedIndex = (popupState.selectedIndex + 1) % popupState.items.length;
+          renderAutocompletePopup();
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          popupState.selectedIndex =
+            (popupState.selectedIndex - 1 + popupState.items.length) % popupState.items.length;
+          renderAutocompletePopup();
+          return;
+        }
+        if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+          e.preventDefault();
+          applyPopupSelection(popupState.selectedIndex);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          hidePopup();
+          return;
+        }
+      }
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         doSend();
@@ -1509,6 +1734,8 @@ function bindEvents(): void {
     };
   }
 }
+
+let renderAutocompletePopup: () => void = () => {};
 
 window.addEventListener('message', (event: MessageEvent<HostToWebviewMessage>) => {
   const msg = event.data;
@@ -1573,6 +1800,16 @@ window.addEventListener('message', (event: MessageEvent<HostToWebviewMessage>) =
       formState.modelId = preferred.id;
     }
     render();
+  } else if (msg.type === 'fileSuggestions') {
+    if (popupState.kind === 'mention' && popupState.query === msg.query) {
+      popupState.items = msg.items.map((it) => ({
+        label: it.label,
+        value: it.path,
+        description: it.path,
+      }));
+      popupState.selectedIndex = 0;
+      renderAutocompletePopup();
+    }
   } else if (msg.type === 'openView') {
     activeView = msg.view;
     if (msg.view === 'profiles') {
@@ -1583,6 +1820,25 @@ window.addEventListener('message', (event: MessageEvent<HostToWebviewMessage>) =
       post({ type: 'discoverModels', payload: buildFormPayload(false) });
     }
     render();
+  }
+});
+
+window.addEventListener('error', (ev) => {
+  webviewRuntimeError = ev.message || 'Unexpected webview error';
+  try {
+    render();
+  } catch {
+    // ignore secondary render failure
+  }
+});
+
+window.addEventListener('unhandledrejection', (ev) => {
+  const reason = ev.reason instanceof Error ? ev.reason.message : String(ev.reason ?? 'Unhandled promise error');
+  webviewRuntimeError = reason;
+  try {
+    render();
+  } catch {
+    // ignore secondary render failure
   }
 });
 

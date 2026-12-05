@@ -685,3 +685,123 @@ test('AgentOrchestrator automatically compacts oversized tool output and recover
     fs.rmSync(repoDir, { recursive: true, force: true });
   }
 });
+
+test('Universal multi-model editor supports indentation-flexible match, SEARCH/REPLACE patches, post-edit diagnostics, @mention search, and stream crash recovery', async () => {
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freecode-universal-edit-'));
+  fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+  const targetFile = path.join(repoDir, 'src', 'service.ts');
+  fs.writeFileSync(
+    targetFile,
+    [
+      'export class PaymentService {',
+      '    public charge(amount: number): number {',
+      '        const fee = amount * 0.02;',
+      '        return amount + fee;',
+      '    }',
+      '}',
+      '',
+    ].join('\n'),
+    'utf8'
+  );
+
+  try {
+    const host = new NodeWorkspaceHost([{ name: 'repo', fsPath: repoDir }]);
+    const dispatcher = new ToolDispatcher(host);
+
+    // 1. Indentation-flexible match: model supplies 2-space indent against 4-space file and preserves 4-space indentation
+    const indentRes = await dispatcher.execute(
+      {
+        id: 'e1',
+        name: 'apply_edit',
+        arguments: {
+          path: '@"src/service.ts"',
+          search: '  const fee = amount * 0.02;\n  return amount + fee;',
+          replace: '  const fee = amount * 0.03;\n  return amount + fee;',
+          summary: 'Adjust fee to 3%',
+        },
+      },
+      AGENT_PERMS,
+      UNLIMITED_BUDGETS
+    );
+    assert.equal(indentRes.ok, true, indentRes.content);
+    const afterIndent = fs.readFileSync(targetFile, 'utf8');
+    assert.ok(afterIndent.includes('        const fee = amount * 0.03;'), `Expected preserved 8-space indent, got:\n${afterIndent}`);
+
+    // 2. SEARCH/REPLACE conflict-marker patch block + automatic post-edit diagnostics reporting
+    host.setDiagnostics([
+      {
+        filePath: targetFile,
+        line: 3,
+        column: 15,
+        severity: 'error',
+        message: 'Simulated type error after edit',
+        source: 'ts',
+      },
+    ]);
+    const patchRes = await dispatcher.execute(
+      {
+        id: 'e2',
+        name: 'apply_edit',
+        arguments: {
+          path: 'src/service.ts',
+          patch: '<<<<<<< SEARCH\n        const fee = amount * 0.03;\n=======\n        const fee = amount * 0.05;\n>>>>>>> REPLACE',
+          summary: 'Update fee via SEARCH/REPLACE block',
+        },
+      },
+      AGENT_PERMS,
+      UNLIMITED_BUDGETS
+    );
+    assert.equal(patchRes.ok, true, patchRes.content);
+    assert.ok(fs.readFileSync(targetFile, 'utf8').includes('amount * 0.05'));
+    assert.ok(patchRes.content.includes('Simulated type error after edit'), 'Expected post-edit diagnostics in tool output');
+
+    // 3. @file mention autocomplete search finds src/service.ts
+    const mentions = await dispatcher.searchWorkspaceFilesForMention('service');
+    assert.ok(mentions.some((m) => m.path === 'src/service.ts'));
+
+    // 4. Orchestrator catches unexpected mid-stream adapter exceptions cleanly without crashing
+    const throwingAdapter = {
+      protocol: 'openai-compatible' as const,
+      displayName: 'Throwing Adapter',
+      resolveChatUrl: () => 'http://127.0.0.1:9999/v1/chat/completions',
+      listModels: async () => [],
+      testConnection: async () => ({
+        ok: false,
+        host: '127.0.0.1:9999',
+        modelId: 'm',
+        protocol: 'openai-compatible' as const,
+        endpointUrl: 'http://127.0.0.1:9999/v1/chat/completions',
+        latencyMs: 1,
+      }),
+      async *chat() {
+        yield { type: 'text_delta' as const, text: 'partial' };
+        throw new Error('Unexpected socket hang up');
+      },
+    };
+    const orchestrator = new AgentOrchestrator(dispatcher);
+    const outcome = await orchestrator.run({
+      mode: 'ask',
+      profile: {
+        id: 'crash-test',
+        name: 'Crash Test',
+        kind: 'local',
+        protocol: 'openai-compatible',
+        baseUrl: 'http://127.0.0.1:9999/v1',
+        modelId: 'test-model',
+        hasApiKey: false,
+        sensitiveHeaderNames: [],
+        capabilities: { nativeTools: false, streaming: true, modelDiscovery: false },
+      },
+      credentials: { headers: {}, sensitiveValues: [] },
+      adapter: throwingAdapter,
+      policy: { localOnly: true, allowLanServers: false },
+      permissions: { ...AGENT_PERMS, mode: 'ask' },
+      budgets: UNLIMITED_BUDGETS,
+      history: [{ id: 'u1', role: 'user', content: 'hi', timestamp: Date.now() }],
+    });
+    assert.equal(outcome.status, 'error');
+    assert.ok(outcome.error?.message.includes('Unexpected socket hang up'));
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
